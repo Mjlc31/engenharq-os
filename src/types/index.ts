@@ -261,6 +261,7 @@ export interface EpiAssignment {
   condition_on_return: string | null;
   digital_signature_url: string | null;
   return_signature_url?: string | null;
+  return_selfie_url?: string | null;
   generated_pdf_url: string | null;
   audit_selfie_url?: string | null;
   unit_price_at_delivery?: number;
