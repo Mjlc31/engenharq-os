@@ -191,3 +191,14 @@ $function$;
 
 REVOKE ALL ON FUNCTION public.finish_alert_delivery(uuid, text, jsonb, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.finish_alert_delivery(uuid, text, jsonb, text) TO service_role;
+
+-- =====================================================================================
+-- ROLLBACK (manual, só com ok do Arthur; não apaga dados de compliance):
+--   SELECT cron.unschedule('engq-send-alerts-daily')
+--    WHERE EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'engq-send-alerts-daily');
+--   DROP FUNCTION IF EXISTS public.finish_alert_delivery(uuid, text, jsonb, text);
+--   DROP FUNCTION IF EXISTS public.claim_alert_delivery(text, date, integer);
+--   DROP FUNCTION IF EXISTS public.collect_pending_alerts(integer);
+--   -- A tabela public.alert_deliveries é só registro de envios: mantenha-a
+--   -- (sem DROP TABLE, regra do time). Para parar o uso, basta remover o agendamento acima.
+-- =====================================================================================
