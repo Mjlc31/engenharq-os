@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { motion } from 'motion/react';
 import { Modal } from '../../ui/Modal';
 import { ConstructionSite, EpiCatalog } from '../../../types';
 import { X, PackagePlus, Search, Building2, FileText, Check, RefreshCw } from 'lucide-react';
@@ -93,8 +94,8 @@ export function AlmoxarifadoStockEntryModal({
   const calculatedTotal = (Number(quantity) || 0) * (Number(unitPrice) || Number(selectedCatalog?.unit_price) || 0);
 
   return (
-    <Modal onClose={onClose} className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-surface border border-border rounded-2xl w-full max-w-lg p-6 shadow-2xl relative text-foreground flex flex-col max-h-[92vh] animate-in fade-in zoom-in-95 duration-150">
+    <Modal onClose={onClose} className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+      <motion.div initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.15, ease: "easeOut" }} className="bg-surface border border-border rounded-2xl w-full max-w-lg p-6 shadow-2xl relative text-foreground flex flex-col max-h-[92vh]">
         
         {/* Header */}
         <div className="flex items-center justify-between border-b border-border pb-3 mb-4 shrink-0">
@@ -297,7 +298,7 @@ export function AlmoxarifadoStockEntryModal({
           </div>
         </form>
 
-      </div>
+      </motion.div>
     </Modal>
   );
 }

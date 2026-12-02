@@ -41,6 +41,7 @@ export function KdsTv() {
   const [orders, setOrders] = useState<TvOrder[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
   const [siteName, setSiteName] = useState<string | null>(null);
   const [callingId, setCallingId] = useState<string | null>(null);
   const [activated, setActivated] = useState(false);
@@ -56,7 +57,10 @@ export function KdsTv() {
     if (siteId) query = query.eq('site_id', siteId);
     const { data, error } = await query;
     setLoadFailed(!!error);
-    if (!error) setOrders((data || []) as unknown as TvOrder[]);
+    if (!error) {
+      setOrders((data || []) as unknown as TvOrder[]);
+      setLastUpdatedAt(Date.now());
+    }
     setLoaded(true);
   }, [siteId]);
 
@@ -129,8 +133,10 @@ export function KdsTv() {
         </div>
         <div className="flex items-center gap-[1.5vw] shrink-0">
           {stale && (
-            <span className="flex items-center gap-2 text-amber-400 font-semibold text-[clamp(1rem,2vh,1.75rem)]">
-              <WifiOff className="w-[1.2em] h-[1.2em]" aria-hidden="true" /> Sem conexão · fila pode estar desatualizada
+            <span role="alert" className="flex items-center gap-2 rounded-[1vh] border border-red-500/30 bg-red-500/10 px-[1vw] py-[0.6vh] text-red-400 font-semibold text-[clamp(1rem,2vh,1.75rem)]">
+              <WifiOff className="w-[1.2em] h-[1.2em]" aria-hidden="true" />
+              {!isOnline ? 'Sem internet' : 'Falha ao atualizar'} · fila pode estar desatualizada
+              {lastUpdatedAt && <span className="tabular-nums text-red-300"> (atualizada às {clock(lastUpdatedAt)})</span>}
             </span>
           )}
           <LiveClock timeClassName="text-[clamp(2.25rem,5vh,4.5rem)] font-bold tabular-nums leading-none" />
@@ -146,7 +152,7 @@ export function KdsTv() {
             initial={{ opacity: 0, y: -24, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -12 }}
-            transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+            transition={{ duration: 0.15, ease: 'easeOut' }}
             className="rounded-[1.5vh] bg-primary-dark text-white px-[2.5vw] py-[2vh] flex items-center gap-[3vw]"
           >
             <span className="text-[clamp(1.5rem,3vh,2.75rem)] font-semibold uppercase tracking-wide">Chamando</span>
@@ -160,7 +166,7 @@ export function KdsTv() {
       </AnimatePresence>
 
       <main className="grid grid-cols-2 gap-[2vw] flex-1 min-h-0">
-        <Column title="Em separação" count={queue.length} empty={loaded ? 'Fila livre. Novos pedidos aparecem aqui.' : 'Carregando fila…'}>
+        <Column title="Em separação" count={queue.length} empty={loaded ? 'Fila livre no momento' : 'Carregando fila…'}>
           {queue.slice(0, MAX_PER_COLUMN).map(order => (
             <KdsTvQueueRow key={order.id} order={order} isCalling={order.id === callingId} />
           ))}
@@ -186,7 +192,7 @@ export function KdsTv() {
         <button
           type="button"
           onClick={activate}
-          className="fixed inset-0 z-10 flex flex-col items-center justify-center gap-[2vh] bg-background/90 backdrop-blur-sm cursor-pointer"
+          className="fixed inset-0 z-10 flex flex-col items-center justify-center gap-[2vh] bg-background/95 cursor-pointer"
         >
           <Tv className="w-[8vh] h-[8vh] text-primary" aria-hidden="true" />
           <span className="text-[clamp(2rem,5vh,4rem)] font-bold">Toque para iniciar o telão</span>

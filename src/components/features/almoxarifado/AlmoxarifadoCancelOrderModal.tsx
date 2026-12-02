@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { motion } from 'motion/react';
 import { Modal } from '../../ui/Modal';
 import { AlmoxarifadoOrder } from '../../../types';
 import { supabase } from '../../../lib/supabase';
@@ -72,9 +73,9 @@ export function AlmoxarifadoCancelOrderModal({
   };
 
   return (
-    <Modal onClose={onClose} closeDisabled={submitting} className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-      <div 
-        className="bg-surface border border-border rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl relative my-8 animate-in fade-in zoom-in-95 duration-200"
+    <Modal onClose={onClose} closeDisabled={submitting} className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 overflow-y-auto">
+      <motion.div initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.15, ease: "easeOut" }} 
+        className="bg-surface border border-border rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl relative my-8"
         role="dialog"
         aria-modal="true"
       >
@@ -241,7 +242,7 @@ export function AlmoxarifadoCancelOrderModal({
             )}
           </button>
         </div>
-      </div>
+      </motion.div>
     </Modal>
   );
 }
