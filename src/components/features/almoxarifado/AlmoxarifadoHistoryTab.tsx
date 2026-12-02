@@ -1,7 +1,10 @@
 import React, { useState, useMemo } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Modal } from '../../ui/Modal';
+import { SignedImage } from '../../ui/SignedMedia';
 import { AlmoxarifadoOrder, ConstructionSite } from '../../../types';
-import { useAuth } from '../../../components/AuthProvider';
+import { usePermission } from '../../../hooks/usePermission';
+import { useDebounce } from '../../../hooks/useDebounce';
 import { 
   Search, Filter, Download, Calendar, Clock, CheckCircle2, 
   XCircle, User, HardHat, FileCheck, Printer, RefreshCw, Eye,
@@ -31,12 +34,12 @@ export function AlmoxarifadoHistoryTab({
   loading,
   onRefresh
 }: AlmoxarifadoHistoryTabProps) {
-  const { user, role, customRole } = useAuth();
-  const isAdmin = role === 'ADMIN' || role === 'SAFETY_ENGINEER' || role === 'SITE_MANAGER' || 
-    (customRole && (customRole.toLowerCase().includes('gerente') || customRole.toLowerCase().includes('coordenador') || customRole.toLowerCase().includes('admin') || customRole.toLowerCase().includes('almoxarife') || customRole.toLowerCase().includes('estoquista')));
+  const queryClient = useQueryClient();
+  const canCancelOrders = usePermission('operacoes', 'entregas');
 
   // Search & Filters
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebounce(searchTerm, 250);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'DELIVERED' | 'PREPARING' | 'CANCELLED'>('ALL');
   const [periodFilter, setPeriodFilter] = useState<'ALL' | 'TODAY' | '7DAYS' | '30DAYS'>('ALL');
   
@@ -77,12 +80,12 @@ export function AlmoxarifadoHistoryTab({
       }
 
       // 4. Search Filter
-      if (searchTerm.trim()) {
-        const term = searchTerm.toLowerCase();
+      if (debouncedSearchTerm.trim()) {
+        const term = debouncedSearchTerm.toLowerCase();
         const matchesWorker = order.worker?.full_name.toLowerCase().includes(term);
         const matchesReg = order.worker?.registration_number?.toLowerCase().includes(term);
         const matchesOrderNum = String(order.order_number).includes(term);
-        const matchesItem = (order.items || []).some(it => 
+        const matchesItem = (Array.isArray(order.items) ? order.items : []).some(it => 
           it.name.toLowerCase().includes(term) || (it.ca_number && it.ca_number.includes(term))
         );
         const matchesSite = order.site?.name.toLowerCase().includes(term);
@@ -97,7 +100,7 @@ export function AlmoxarifadoHistoryTab({
       const timeB = new Date(b.requested_at).getTime();
       return sortAsc ? timeA - timeB : timeB - timeA;
     });
-  }, [orders, selectedSiteId, statusFilter, periodFilter, searchTerm, sortAsc]);
+  }, [orders, selectedSiteId, statusFilter, periodFilter, debouncedSearchTerm, sortAsc]);
 
   // Statistics from filtered list
   const metrics = useMemo(() => {
@@ -107,7 +110,7 @@ export function AlmoxarifadoHistoryTab({
     const cancelledOrders = filteredOrders.filter(o => o.status === 'CANCELLED');
 
     const totalPieces = deliveredOrders.reduce((acc, o) => {
-      return acc + (o.items || []).reduce((sum, it) => sum + (it.quantity || 1), 0);
+      return acc + (Array.isArray(o.items) ? o.items : []).reduce((sum, it) => sum + (it.quantity || 1), 0);
     }, 0);
 
     // Calculate Average SLA for delivered orders
@@ -422,7 +425,7 @@ export function AlmoxarifadoHistoryTab({
                         <div className="flex items-center gap-2.5 min-w-[180px]">
                           <div className="w-8 h-8 rounded-full bg-surface-hover border border-border flex items-center justify-center shrink-0 overflow-hidden text-xs font-bold text-primary">
                             {order.worker?.reference_photo_url ? (
-                              <img src={order.worker.reference_photo_url} alt="" className="w-full h-full object-cover" />
+                              <SignedImage src={order.worker.reference_photo_url} defaultBucket="worker-photos" alt={order.worker.full_name} className="w-full h-full object-cover" />
                             ) : (
                               order.worker?.full_name?.[0] || <User className="w-4 h-4 text-muted" />
                             )}
@@ -444,7 +447,7 @@ export function AlmoxarifadoHistoryTab({
                       {/* Itens */}
                       <td className="py-3 px-4">
                         <div className="flex flex-wrap gap-1 max-w-[260px]">
-                          {(order.items || []).map((it, idx) => (
+                          {(Array.isArray(order.items) ? order.items : []).map((it, idx) => (
                             <span 
                               key={idx} 
                               className="inline-flex items-center gap-1 bg-background border border-border px-1.5 py-0.5 rounded text-[11px] text-foreground font-sans"
@@ -487,6 +490,7 @@ export function AlmoxarifadoHistoryTab({
                         <div className="flex items-center justify-end gap-1.5">
                           {order.signature_url ? (
                             <button
+                              aria-label="Visualizar assinatura digital do recebedor"
                               onClick={() => setPreviewSignatureUrl(order.signature_url!)}
                               className="p-1.5 rounded-lg bg-surface-hover hover:bg-border text-emerald-400 border border-border transition-colors cursor-pointer"
                               title="Visualizar Assinatura Digital do Recebedor"
@@ -498,6 +502,7 @@ export function AlmoxarifadoHistoryTab({
                           )}
 
                           <button
+                            aria-label="Imprimir cupom ou termo de recebimento"
                             onClick={() => setReceiptOrder(order)}
                             className="p-1.5 rounded-lg bg-surface-hover hover:bg-border text-primary border border-border transition-colors cursor-pointer"
                             title="Imprimir Cupom / Termo de Recebimento"
@@ -505,8 +510,9 @@ export function AlmoxarifadoHistoryTab({
                             <Printer className="w-4 h-4" />
                           </button>
 
-                          {isAdmin && order.status !== 'CANCELLED' && (
+                          {canCancelOrders && order.status !== 'CANCELLED' && (
                             <button
+                              aria-label="Estornar ou excluir pedido"
                               onClick={() => setOrderToDelete(order)}
                               className="p-1.5 rounded-lg bg-surface-hover hover:bg-red-500/15 text-muted hover:text-red-400 border border-border hover:border-red-500/30 transition-colors cursor-pointer"
                               title="Estornar / Excluir Pedido"
@@ -532,7 +538,7 @@ export function AlmoxarifadoHistoryTab({
             <h3 className="text-base font-bold text-foreground mb-1">Assinatura Digital Coletada</h3>
             <p className="text-xs text-muted mb-4">Comprovante de conferência e posse do EPI no balcão.</p>
             <div className="bg-white rounded-xl p-4 border border-border mb-4 inline-block max-w-full shadow-inner">
-              <img src={previewSignatureUrl} alt="Assinatura" className="max-h-48 mx-auto" />
+              <SignedImage src={previewSignatureUrl} defaultBucket="epi-receipts" alt="Assinatura" className="max-h-48 mx-auto" />
             </div>
             <div>
               <button
@@ -562,6 +568,12 @@ export function AlmoxarifadoHistoryTab({
           onClose={() => setOrderToDelete(null)}
           onSuccess={() => {
             setOrderToDelete(null);
+            queryClient.invalidateQueries({ queryKey: ['epi-assets'] });
+            queryClient.invalidateQueries({ queryKey: ['active-epi-assignments'] });
+            queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+            queryClient.invalidateQueries({ queryKey: ['epi-tracking-assignments'] });
+            queryClient.invalidateQueries({ queryKey: ['workers'] });
+            queryClient.invalidateQueries({ queryKey: ['site-inventory'] });
             onRefresh();
           }}
         />

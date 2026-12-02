@@ -664,3 +664,34 @@ CREATE POLICY "Settings can be updated by authenticated users" ON public.system_
     
 CREATE POLICY "Settings can be inserted by authenticated users" ON public.system_settings
     FOR INSERT WITH CHECK (auth.role() = 'authenticated');
+
+-- =====================================================================================
+-- Reconciliação de Schema & Migrations Aplicadas (Out/2026 -> Dez/2026)
+-- Fonte autoritativa detalhada em: supabase/migrations/*.sql
+-- =====================================================================================
+-- * 20261017181000_sgepi_upgrade_v2.sql: worker_asos, training_catalog, worker_trainings,
+--   disciplinary_records, worker_roles_history, epi_purchases, site_inventory, site_transfers,
+--   inventory_transactions, empresas/obras enriquecidas.
+-- * 20261019140000..20261111180000: users.permissions, custom_role, almoxarifado_orders (KDS),
+--   audit_log imutável, estoque como fonte única via private.move_stock + triggers de cautela,
+--   lifecycle_status em epi_assignments, guard_catalog_delete / guard_worker_exit,
+--   epi_catalog.item_type ('EPI','MATERIAL','FERRAMENTA') e epi_catalog.unit.
+-- * 20261115120000..20261122140000 (aplicadas remotamente em 20261115135708..20261123025859):
+--   exigência de evidência em complete_almoxarifado_order, senha mínima >= 8 em admin_create_user,
+--   compatibilidade de devolução de cautelas legadas (returned_by) e limpeza com rastro no Kardex.
+-- * 20261201120000_security_rbac_rls_storage_hardening.sql:
+--   - public.can_manage_role / prevent_role_escalation restritos a ADMIN para ADMIN/SAFETY_ENGINEER;
+--   - private.assert_operator_permission para RPCs SECURITY DEFINER;
+--   - RLS estrito em worker_asos, disciplinary_records, worker_trainings, training_catalog,
+--     almoxarifado_orders e users (SELECT próprio ou governança);
+--   - Consolidação de multiple_permissive_policies e fix auth_rls_initplan;
+--   - Storage privado (public=false, max 10MB, MIME allowlist) em epi-evidence, epi-receipts,
+--     sst-evidence e worker-photos;
+--   - Constraints not-base64 validadas + trigger enforce_assignment_evidence;
+--   - public.is_valid_cpf com validação Módulo 11; 4 índices de FK (voided_by/returned_by).
+-- * 20261201120100_material_separation_and_atomic_ops.sql & 20261201120200_revoke_anon_rpc_execute.sql:
+--   - epi_assignments.return_notes;
+--   - Separação de item_type='MATERIAL' em guard_catalog_delete, guard_worker_exit e KDS;
+--   - discard_epi com p_site_id obrigatório; return_epi com assinatura e return_notes;
+--   - RPCs atômicas replace_epi_atomic e register_epi_loss_atomic;
+--   - Agregação server-side get_dashboard_summary(p_site_id); REVOKE EXECUTE FROM PUBLIC, anon.

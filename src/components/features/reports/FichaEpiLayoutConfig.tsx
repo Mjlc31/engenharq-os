@@ -3,6 +3,7 @@ import { useWorkers } from '../../../hooks/useWorkers';
 import { supabase } from '../../../lib/supabase';
 import { generateEpiRecordPdf } from '../../../lib/pdfGenerator';
 import { useToast } from '../../ui/Toast';
+import { SignedImage } from '../../ui/SignedMedia';
 import { 
   FileText, 
   Settings, 
@@ -731,8 +732,9 @@ export function FichaEpiLayoutConfig({ initialWorkerId, defaultTab = 'generate' 
                         {/* Col 5: ASSINATURA EMPREGADO (268.9 to 346.9, center 307.9) */}
                         <div style={{ left: '269px', width: '78px' }} className="absolute flex items-center justify-center">
                           {item?.digital_signature_url || item?.evidence_photo_url ? (
-                            <img 
+                            <SignedImage 
                               src={item.digital_signature_url || item.evidence_photo_url} 
+                              defaultBucket="epi-receipts"
                               alt="Assinatura" 
                               className="max-h-4 max-w-[72px] object-contain"
                             />
@@ -754,8 +756,9 @@ export function FichaEpiLayoutConfig({ initialWorkerId, defaultTab = 'generate' 
                         {/* Col 7: ASSINATURA DEVOLUÇÃO (411.0 to 489.0, center 450.0) */}
                         <div style={{ left: '411px', width: '78px' }} className="absolute flex items-center justify-center">
                           {item?.return_photo_url ? (
-                            <img 
+                            <SignedImage 
                               src={item.return_photo_url} 
+                              defaultBucket="epi-receipts"
                               alt="Devolução" 
                               className="max-h-4 max-w-[72px] object-contain"
                             />

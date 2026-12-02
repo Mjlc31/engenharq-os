@@ -2,8 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { supabase } from '../../../lib/supabase';
 import { useToast } from '../../ui/Toast';
 import { ArrowRightLeft } from 'lucide-react';
+import { siteStockMap } from '../../../lib/compliance';
 
-export function ReplacementForm({ workers, catalogs, epis, setIsSignatureModalOpen, setPendingReplacement }: { workers: any[], catalogs: any[], epis: any[], setIsSignatureModalOpen: any, setPendingReplacement: any }) {
+export function ReplacementForm({ workers, catalogs, siteInventories = [], setIsSignatureModalOpen, setPendingReplacement }: { workers: any[], catalogs: any[], epis?: any[], siteInventories?: any[], setIsSignatureModalOpen: any, setPendingReplacement: any }) {
   const { toast } = useToast();
   const [selectedWorkerId, setSelectedWorkerId] = useState('');
   const [activeAssignments, setActiveAssignments] = useState<any[]>([]);
@@ -39,9 +40,16 @@ export function ReplacementForm({ workers, catalogs, epis, setIsSignatureModalOp
   };
 
   const handleSubstituicao = (assignmentId: string, catalogId: string) => {
+    const worker = workers.find((w: any) => w.id === selectedWorkerId);
     const catalog = catalogs.find((c: any) => c.id === catalogId);
-    if (!catalog || catalog.current_stock === 0) {
-      toast({ type: 'error', title: 'Estoque Insuficiente', message: 'Não há itens disponíveis no estoque para substituição deste mesmo modelo.' });
+    if (!worker?.current_site_id) {
+      toast({ type: 'error', title: 'Obra não vinculada', message: 'Este colaborador não possui obra vinculada para baixa do novo item.' });
+      return;
+    }
+    const stockBySite = siteStockMap(siteInventories, worker.current_site_id);
+    const available = stockBySite[catalogId] ?? 0;
+    if (!catalog || available <= 0) {
+      toast({ type: 'error', title: 'Estoque Insuficiente', message: 'Não há itens disponíveis no estoque da obra do colaborador para substituição deste modelo.' });
       return;
     }
     setPendingReplacement({

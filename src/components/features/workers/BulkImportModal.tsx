@@ -5,7 +5,7 @@ import * as XLSX from 'xlsx';
 import { supabase } from '../../../lib/supabase';
 import { useToast } from '../../ui/Toast';
 import { useSites } from '../../../hooks/useSites';
-import { isValidCPF } from '../../../lib/validators';
+import { isValidCPF, applyCpfMask } from '../../../lib/validators';
 
 interface BulkImportModalProps {
   onClose: () => void;
@@ -102,7 +102,7 @@ export function BulkImportModal({ onClose, onSuccess, siteId }: BulkImportModalP
 
         workersToInsert.push({
           full_name: String(row['NOME']).trim(),
-          cpf: cpfClean,
+          cpf: applyCpfMask(cpfClean),
           registration_number: String(row['MAT.'] || `GERADO-${Date.now()}-${index}`).trim(),
           current_site_id: siteId || null,
           initial_role: row['FUNÇÃO INICIAL'] ? String(row['FUNÇÃO INICIAL']).trim() : null,
@@ -125,8 +125,24 @@ export function BulkImportModal({ onClose, onSuccess, siteId }: BulkImportModalP
         return;
       }
 
+      // Filtrar CPFs já existentes apenas entre colaboradores ativos (deleted_at IS NULL)
+      const cpfVariants = Array.from(new Set(
+        workersToInsert.flatMap(w => [w.cpf, w.cpf.replace(/\D/g, '')])
+      ));
+      const { data: existingActive } = await supabase
+        .from('workers')
+        .select('cpf')
+        .is('deleted_at', null)
+        .in('cpf', cpfVariants);
+
+      const existingDigitSet = new Set((existingActive || []).map(w => (w.cpf || '').replace(/\D/g, '')));
+      const filteredInsert = workersToInsert.filter(w => !existingDigitSet.has(w.cpf.replace(/\D/g, '')));
+      if (filteredInsert.length === 0) {
+        throw new Error('Todos os CPFs desta planilha já estão cadastrados em colaboradores ativos.');
+      }
+
       // Perform bulk insert
-      const { error } = await supabase.from('workers').insert(workersToInsert);
+      const { error } = await supabase.from('workers').insert(filteredInsert);
       
       if (error) {
         if (error.code === '23505') {

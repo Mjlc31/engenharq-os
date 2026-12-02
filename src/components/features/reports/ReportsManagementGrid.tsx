@@ -21,6 +21,7 @@ import {
   Loader2
 } from 'lucide-react';
 import { format, parseISO, isAfter, isBefore, startOfDay, endOfDay, addDays } from 'date-fns';
+import { formatDateBr, formatDateTimeBr, parseDateLocal } from '../../../lib/dateUtils';
 
 export function ReportsManagementGrid() {
   const { workers, sites } = useWorkers();
@@ -92,7 +93,7 @@ export function ReportsManagementGrid() {
           CPF: w.cpf || 'N/A',
           Setor: w.work_sector || 'N/A',
           Funcao: w.current_role || 'N/A',
-          Admissao: w.admission_date ? format(new Date(w.admission_date), 'dd/MM/yyyy') : 'N/A',
+          Admissao: formatDateBr(w.admission_date, 'N/A'),
           Status: w.status === 'INACTIVE' || w.status === 'DISMISSED' ? 'Inativo' : 'Ativo'
         }));
 
@@ -175,7 +176,7 @@ export function ReportsManagementGrid() {
           Setor: a.worker?.work_sector || 'N/A',
           EPI: a.catalog?.name || 'EPI',
           CA: a.catalog?.ca_number || '-',
-          Data_Entrega: a.assigned_at ? format(new Date(a.assigned_at), 'dd/MM/yyyy HH:mm') : '-',
+          Data_Entrega: formatDateTimeBr(a.assigned_at),
           Situacao: a.returned_at ? 'Devolvido' : 'Em Uso'
         }));
 
@@ -223,7 +224,7 @@ export function ReportsManagementGrid() {
           Colaborador: a.worker?.full_name || 'N/A',
           Setor: a.worker?.work_sector || 'N/A',
           EPI: a.catalog?.name || 'EPI',
-          Data_Devolucao: a.returned_at ? format(new Date(a.returned_at), 'dd/MM/yyyy HH:mm') : '-',
+          Data_Devolucao: formatDateTimeBr(a.returned_at),
           Condicao: a.condition_on_return || 'Desgaste Normal'
         }));
 
@@ -273,15 +274,15 @@ export function ReportsManagementGrid() {
       }
 
       case 'expiring': {
-        const { data, error } = await supabase.from('epi_catalog').select('code, name, ca_number, ca_validity, current_stock').is('deleted_at', null);
+        const { data, error } = await supabase.from('epi_catalog').select('code, name, item_type, ca_number, ca_validity, current_stock').eq('status', 'ACTIVE').is('deleted_at', null);
         if (error) throw error;
         const today = startOfDay(new Date());
         const limit = addDays(today, 60); // Next 60 days
 
         const list = (data || []).filter(e => {
-          if (!e.ca_validity) return false;
-          const exp = parseISO(e.ca_validity);
-          return !isAfter(exp, limit);
+          if (e.item_type === 'MATERIAL' || !e.ca_validity) return false;
+          const exp = parseDateLocal(e.ca_validity);
+          return Boolean(exp && !isAfter(exp, limit));
         });
 
         const columns = [
@@ -317,10 +318,14 @@ export function ReportsManagementGrid() {
       case 'forecast': {
         const { data, error } = await supabase.from('epi_assignments').select(`
           assigned_at,
-          worker:workers(full_name, work_sector),
-          catalog:epi_catalog!catalog_id(name, code, ca_number, recommended_lifespan_days)
+          worker:workers(full_name, work_sector, current_site_id),
+          catalog:epi_catalog!catalog_id(name, code, item_type, ca_number, recommended_lifespan_days)
         `).is('returned_at', null).is('deleted_at', null);
         if (error) throw error;
+
+        let list = ((data || []) as any[]).filter(a => a.catalog?.item_type !== 'MATERIAL');
+        if (siteFilter) list = list.filter((a: any) => a.worker?.current_site_id === siteFilter);
+        if (sectorFilter) list = list.filter((a: any) => a.worker?.work_sector === sectorFilter);
 
         const today = new Date();
         const columns = [
@@ -332,8 +337,17 @@ export function ReportsManagementGrid() {
           { key: 'Previsao_Troca', label: 'Previsão de Troca', align: 'center' as const }
         ];
 
-        const formatted = (data || []).map((a: any) => {
-          const assigned = a.assigned_at ? new Date(a.assigned_at) : today;
+        const filteredWithDates = list.filter((a: any) => {
+          const assigned = parseDateLocal(a.assigned_at) || today;
+          const lifespan = a.catalog?.recommended_lifespan_days || 90;
+          const dueDate = addDays(assigned, lifespan);
+          if (startDate && isBefore(dueDate, startOfDay(parseDateLocal(startDate)!))) return false;
+          if (endDate && isAfter(dueDate, endOfDay(parseDateLocal(endDate)!))) return false;
+          return true;
+        });
+
+        const formatted = filteredWithDates.map((a: any) => {
+          const assigned = parseDateLocal(a.assigned_at) || today;
           const lifespan = a.catalog?.recommended_lifespan_days || 90;
           const dueDate = addDays(assigned, lifespan);
 
@@ -341,7 +355,7 @@ export function ReportsManagementGrid() {
             Colaborador: a.worker?.full_name || 'N/A',
             Setor: a.worker?.work_sector || 'N/A',
             EPI: a.catalog?.name || 'EPI',
-            Data_Entrega: a.assigned_at ? format(assigned, 'dd/MM/yyyy') : '-',
+            Data_Entrega: formatDateBr(a.assigned_at),
             Vida_Util_Dias: lifespan,
             Previsao_Troca: format(dueDate, 'dd/MM/yyyy')
           };
@@ -386,8 +400,8 @@ export function ReportsManagementGrid() {
           Setor: a.worker?.work_sector || 'N/A',
           EPI: a.catalog?.name || 'N/A',
           CA: a.catalog?.ca_number || 'S/N',
-          Data_Entrega: a.assigned_at ? format(new Date(a.assigned_at), 'dd/MM/yyyy') : '-',
-          Data_Extravio: a.returned_at ? format(new Date(a.returned_at), 'dd/MM/yyyy') : '-'
+          Data_Entrega: formatDateBr(a.assigned_at),
+          Data_Extravio: formatDateBr(a.returned_at)
         }));
 
         return {

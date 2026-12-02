@@ -1,5 +1,6 @@
 import React, { useRef } from 'react';
 import { Modal } from '../../ui/Modal';
+import { SignedImage } from '../../ui/SignedMedia';
 import { AlmoxarifadoOrder } from '../../../types';
 import { X, Printer, CheckCircle2, ShieldCheck, Clock, User, Building2 } from 'lucide-react';
 import { format } from 'date-fns';
@@ -36,7 +37,8 @@ export function AlmoxarifadoReceiptModal({ order, onClose }: AlmoxarifadoReceipt
     slaFormatted = `${mins}m ${secs}s`;
   }
 
-  const totalQuantity = (order.items || []).reduce((acc, it) => acc + (it.quantity || 1), 0);
+  const orderItems = Array.isArray(order.items) ? order.items : [];
+  const totalQuantity = orderItems.reduce((acc, it) => acc + (it.quantity || 1), 0);
 
   return (
     <Modal onClose={onClose} className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 print:p-0 print:bg-white print:fixed print:inset-0">
@@ -136,7 +138,7 @@ export function AlmoxarifadoReceiptModal({ order, onClose }: AlmoxarifadoReceipt
               <span>Qtd</span>
             </div>
             <div className="space-y-1.5 mt-1">
-              {order.items.map((it, idx) => (
+              {orderItems.map((it, idx) => (
                 <div key={idx} className="flex justify-between text-xs items-start">
                   <div className="pr-2">
                     <span className="font-bold text-foreground print:text-black block">{it.name}</span>
@@ -165,8 +167,9 @@ export function AlmoxarifadoReceiptModal({ order, onClose }: AlmoxarifadoReceipt
           <div className="pt-2 text-center">
             {order.signature_url ? (
               <div className="border border-border rounded-lg p-2 bg-white inline-block max-w-[280px] print:border-black">
-                <img 
+                <SignedImage 
                   src={order.signature_url} 
+                  defaultBucket="epi-receipts"
                   alt="Assinatura Digital do Recebedor" 
                   className="max-h-20 mx-auto object-contain" 
                 />

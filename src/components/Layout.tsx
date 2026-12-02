@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { Outlet, Link, NavLink, useLocation } from 'react-router-dom';
 import { useAuth } from './AuthProvider';
-import { ShieldCheck, HardHat, Users, MapPin, LogOut, Menu, X, ScanBarcode, Printer, FileBarChart, Building2, Settings, ClipboardList, Activity, Sun, Moon, GraduationCap, HeartPulse, History, Tv, Boxes } from 'lucide-react';
+import { ShieldCheck, Users, MapPin, LogOut, Menu, X, ScanBarcode, Printer, FileBarChart, Building2, Settings, ClipboardList, Activity, Sun, Moon, GraduationCap, HeartPulse, History, Tv, Boxes } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useOfflineQueue } from '../hooks/useOfflineQueue';
 import type { UserRole } from '../types';
 import { ALL_ROLES, GOVERNANCE_ROLES, MANAGEMENT_ROLES, ROLE_LABELS } from '../services/rbacService';
+import { ErrorBoundary } from './ErrorBoundary';
 
 type NavEntry = { name: string; href: string; icon: React.ElementType; roles: UserRole[] };
 
@@ -55,10 +56,6 @@ const iconButtonClass = 'h-9 w-9 rounded-full bg-surface-hover flex items-center
 export function Layout() {
   const { signOut, user, role, customRole } = useAuth();
   const { isOnline } = useOfflineQueue();
-  // Papel nulo cai no menor privilégio (menu do almoxarife), igual ao guard das rotas.
-  const currentRole = role ?? 'ALMOXARIFADO';
-  const isAlmoxarifado = currentRole === 'ALMOXARIFADO';
-  const roleLabel = customRole || (role ? ROLE_LABELS[role] : '');
   const location = useLocation();
   const [isSidebarOpen, setIsSidebarOpen] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -88,6 +85,19 @@ export function Layout() {
     document.documentElement.classList.toggle('light', theme === 'light');
     localStorage.setItem('engenharq-theme', theme);
   }, [theme]);
+
+  // Fail-closed: sem papel ativo validado, não expõe menus ou conteúdo operacional.
+  if (!role) {
+    return (
+      <div className="min-h-screen bg-background flex items-center justify-center text-muted text-sm">
+        Validando perfil de acesso...
+      </div>
+    );
+  }
+
+  const currentRole = role;
+  const isAlmoxarifado = currentRole === 'ALMOXARIFADO';
+  const roleLabel = customRole || ROLE_LABELS[currentRole] || '';
 
   const visibleItems = NAVIGATION.filter(item => item.roles.includes(currentRole));
   const groups = (isAlmoxarifado ? ALMOXARIFADO_GROUPS : MANAGEMENT_GROUPS)
@@ -205,14 +215,16 @@ export function Layout() {
 
         {/* Main Content */}
         <main className="flex flex-1 flex-col p-4 md:p-6 overflow-auto gap-4 relative z-10 min-w-0">
-          <React.Suspense fallback={
-            <div className="flex-1 flex flex-col items-center justify-center h-full gap-3 text-muted">
-              <div className="w-8 h-8 rounded-full border-4 border-primary border-t-transparent animate-spin" />
-              <span className="text-sm font-medium tracking-wide animate-pulse">Carregando módulo...</span>
-            </div>
-          }>
-            <Outlet />
-          </React.Suspense>
+          <ErrorBoundary key={location.pathname} compact>
+            <React.Suspense fallback={
+              <div className="flex-1 flex flex-col items-center justify-center h-full gap-3 text-muted">
+                <div className="w-8 h-8 rounded-full border-4 border-primary border-t-transparent animate-spin" />
+                <span className="text-sm font-medium tracking-wide animate-pulse">Carregando módulo...</span>
+              </div>
+            }>
+              <Outlet />
+            </React.Suspense>
+          </ErrorBoundary>
         </main>
       </div>
     </div>

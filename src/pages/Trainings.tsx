@@ -11,6 +11,9 @@ import { ValidityBadge } from '../components/ui/ValidityBadge';
 import { StatusFilter } from '../components/ui/StatusFilter';
 import { useSituacaoParam } from '../hooks/useSituacaoParam';
 import { activeWorkerIds, classifyValidity, latestBy } from '../lib/compliance';
+import { SignedImage } from '../components/ui/SignedMedia';
+import { parseDateLocal, formatDateBr } from '../lib/dateUtils';
+import { format } from 'date-fns';
 
 const SITUACOES = ['todos', 'vencidos', 'vencendo'] as const;
 type Situacao = typeof SITUACOES[number];
@@ -76,9 +79,11 @@ export function Trainings() {
     if (selectedTrainingId && completedAt) {
       const selectedT = catalog.find(c => c.id === selectedTrainingId);
       if (selectedT) {
-        const compDate = new Date(completedAt);
-        compDate.setMonth(compDate.getMonth() + (selectedT.default_validity_months || 12));
-        setValidUntil(compDate.toISOString().slice(0, 10));
+        const compDate = parseDateLocal(completedAt);
+        if (compDate) {
+          compDate.setMonth(compDate.getMonth() + (selectedT.default_validity_months || 12));
+          setValidUntil(format(compDate, 'yyyy-MM-dd'));
+        }
       }
     }
   }, [selectedTrainingId, completedAt, catalog]);
@@ -288,25 +293,26 @@ export function Trainings() {
                             <VoidRecordButton
                               table="worker_trainings"
                               id={t.id}
-                              description={`Treinamento ${t.training?.nr_code ?? ''} de ${t.worker?.full_name ?? 'colaborador'} (${new Date(t.completed_at).toLocaleDateString()})`}
+                              description={`Treinamento ${t.training?.nr_code ?? ''} de ${t.worker?.full_name ?? 'colaborador'} (${formatDateBr(t.completed_at)})`}
                               onVoided={loadData}
                             />
                           </div>
                         </td>
                         <td className="p-4 text-xs text-muted">
-                          {new Date(t.completed_at).toLocaleDateString()}
+                          {formatDateBr(t.completed_at)}
                         </td>
                         <td className="p-4">
-                          <div className="text-xs font-mono text-muted mb-1">{new Date(t.valid_until).toLocaleDateString()}</div>
+                          <div className="text-xs font-mono text-muted mb-1">{formatDateBr(t.valid_until)}</div>
                           <ValidityBadge date={t.valid_until} />
                         </td>
                         <td className="p-4 text-center">
                           {photos.length > 0 ? (
                             <div className="flex items-center justify-center gap-1.5">
                               {photos.slice(0, 3).map((url: string, idx: number) => (
-                                <img
+                                <SignedImage
                                   key={idx}
                                   src={url}
+                                  defaultBucket="sst-evidence"
                                   alt="Evidência"
                                   onClick={() => setPreviewImage(url)}
                                   className="w-8 h-8 rounded object-cover border border-border cursor-pointer hover:scale-110 transition-transform"
@@ -470,7 +476,7 @@ export function Trainings() {
                   <div className="flex flex-wrap gap-2 pt-2">
                     {photosUrls.map((url, idx) => (
                       <div key={idx} className="relative group">
-                        <img src={url} alt="Evidência" className="w-16 h-16 rounded object-cover border border-border" />
+                        <SignedImage src={url} defaultBucket="sst-evidence" alt="Evidência" className="w-16 h-16 rounded object-cover border border-border" />
                         <button aria-label="Remover foto"
                           type="button"
                           onClick={() => setPhotosUrls(prev => prev.filter((_, i) => i !== idx))}
@@ -595,7 +601,7 @@ export function Trainings() {
       {previewImage && (
         <Modal onClose={() => setPreviewImage(null)} closeOnBackdrop className="fixed inset-0 bg-black/80 backdrop-blur-md z-50 flex items-center justify-center p-4">
           <div className="relative max-w-3xl max-h-[90vh]">
-            <img src={previewImage} alt="Evidência Fotográfica" className="max-w-full max-h-[85vh] rounded-lg shadow-2xl object-contain border border-border" />
+            <SignedImage src={previewImage} defaultBucket="sst-evidence" alt="Evidência Fotográfica" className="max-w-full max-h-[85vh] rounded-lg shadow-2xl object-contain border border-border" />
             <button aria-label="Fechar" onClick={() => setPreviewImage(null)} className="absolute top-2 right-2 bg-black/60 text-white rounded-full p-2 hover:bg-black">
               <X className="w-5 h-5" />
             </button>

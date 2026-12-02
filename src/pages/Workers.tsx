@@ -1,5 +1,6 @@
 
 import React, { useEffect, useState, useMemo } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Modal } from '../components/ui/Modal';
 import { Plus, Search, Upload, Download, Edit2, HardHat, ChevronLeft, ChevronRight, Trash2, MapPin, UserCircle2, Mail, Phone, MoreVertical, FileText, Filter } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -11,9 +12,11 @@ import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../components/AuthProvider';
 import { format } from 'date-fns';
 import { TableRowsSkeleton } from '../components/ui/Skeleton';
+import { SignedImage } from '../components/ui/SignedMedia';
 
 export function Workers() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const { workers, sites, loading, error, setError, addWorker, deleteWorker, importCSV, exportCSV, downloadTemplateCSV } = useWorkers();
   const { role } = useAuth();
   const { toast } = useToast();
@@ -184,7 +187,7 @@ export function Workers() {
                     <td className="p-4">
                       <div className="flex items-center gap-3">
                         {worker.reference_photo_url ? (
-                          <img src={worker.reference_photo_url} alt="" className="w-10 h-10 rounded-full object-cover border border-border" />
+                          <SignedImage src={worker.reference_photo_url} defaultBucket="worker-photos" alt={worker.full_name} className="w-10 h-10 rounded-full object-cover border border-border" />
                         ) : (
                           <div className="w-10 h-10 rounded-full bg-surface-hover border border-border flex items-center justify-center">
                             <UserCircle2 className="w-6 h-6 text-muted" />
@@ -314,7 +317,9 @@ export function Workers() {
           onClose={() => setIsImporting(false)}
           onSuccess={() => {
             setIsImporting(false);
-            window.location.reload(); // Simple reload to refetch workers
+            queryClient.invalidateQueries({ queryKey: ['workers-sites'] });
+            queryClient.invalidateQueries({ queryKey: ['workers'] });
+            queryClient.invalidateQueries({ queryKey: ['dashboard'] });
           }}
         />
       )}

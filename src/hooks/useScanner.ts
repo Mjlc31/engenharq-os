@@ -20,12 +20,13 @@ export function useScanner() {
       if (isId) {
         query = query.eq('id', cleanTerm);
       } else {
-        // CPF pode estar gravado com ou sem pontuação; procura nas duas formas
-        const digits = cleanDigits(cleanTerm);
-        query = query.or(`cpf.eq."${cleanTerm}",cpf.eq."${digits}",cpf.eq."${applyCpfMask(digits)}",registration_number.eq."${cleanTerm}"`);
+        // CPF pode estar gravado com ou sem pontuação; procura nas duas formas (escapando caracteres especiais de filtro PostgREST)
+        const safeTerm = cleanTerm.replace(/["(),*\\]/g, '');
+        const digits = cleanDigits(safeTerm);
+        query = query.or(`cpf.eq."${safeTerm}",cpf.eq."${digits}",cpf.eq."${applyCpfMask(digits)}",registration_number.eq."${safeTerm}"`);
       }
       
-      const { data, error: fetchError } = await query.single();
+      const { data, error: fetchError } = await query.maybeSingle();
         
       if (fetchError) {
          if (fetchError.message === 'Failed to fetch') {
@@ -33,6 +34,11 @@ export function useScanner() {
            return null;
          }
          throw fetchError;
+      }
+
+      if (!data) {
+        setError('Colaborador não encontrado.');
+        return null;
       }
       
       return data as unknown as Worker;
@@ -56,10 +62,11 @@ export function useScanner() {
       if (isId) {
         query = query.eq('id', cleanTerm);
       } else {
-        query = query.or(`code.eq.${cleanTerm},ca_number.eq.${cleanTerm}`);
+        const safeEpiTerm = cleanTerm.replace(/["(),*\\]/g, '');
+        query = query.or(`code.eq."${safeEpiTerm}",ca_number.eq."${safeEpiTerm}"`);
       }
       
-      const { data, error: fetchError } = await query.single();
+      const { data, error: fetchError } = await query.maybeSingle();
         
       if (fetchError) {
          if (fetchError.message === 'Failed to fetch') {
@@ -67,6 +74,11 @@ export function useScanner() {
            return null;
          }
          throw fetchError;
+      }
+
+      if (!data) {
+        setError('Equipamento (EPI) não encontrado no catálogo.');
+        return null;
       }
       
       return { ...data, status: data.current_stock > 0 ? 'AVAILABLE' : 'OUT_OF_STOCK' } as any;
@@ -84,7 +96,8 @@ export function useScanner() {
     epis: any[], 
     signatureUrl: string, 
     selfieUrl: string | undefined, 
-    biometricsData: any
+    biometricsData: any,
+    generatedPdfUrl?: string
   ) => {
     setLoading(true);
     setError(null);
@@ -99,9 +112,10 @@ export function useScanner() {
           quantity: item.quantity || 1,
           unit_price_at_delivery: Number(item.unit_price ?? 0),
           expected_return_date: expectedReturn.toISOString(),
-          digital_signature_url: signatureUrl,
+          digital_signature_url: signatureUrl || null,
           audit_selfie_url: selfieUrl || biometricsData?.selfieUrl,
           biometric_match_score: biometricsData?.score,
+          generated_pdf_url: generatedPdfUrl || null,
           liveness_verified: biometricsData?.liveness,
           condition_on_delivery: 'GOOD' as const
         };

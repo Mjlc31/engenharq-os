@@ -10,56 +10,26 @@ export type Database = {
   // Allows to automatically instantiate createClient with right options
   // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
   __InternalSupabase: {
-    PostgrestVersion: "14.15"
+    PostgrestVersion: "14.18"
   }
   public: {
     Tables: {
-      audit_log: {
-        Row: {
-          action: string
-          changed_at: string
-          changed_by: string | null
-          changed_fields: Json
-          id: number
-          record_id: string
-          table_name: string
-        }
-        Insert: {
-          action: string
-          changed_at?: string
-          changed_by?: string | null
-          changed_fields: Json
-          id?: never
-          record_id: string
-          table_name: string
-        }
-        Update: {
-          action?: string
-          changed_at?: string
-          changed_by?: string | null
-          changed_fields?: Json
-          id?: never
-          record_id?: string
-          table_name?: string
-        }
-        Relationships: []
-      }
       almoxarifado_orders: {
         Row: {
-          cancelled_by_id: string | null
-          delivered_by_id: string | null
-          requested_by_id: string | null
           cancellation_reason: string | null
           cancelled_by: string | null
+          cancelled_by_id: string | null
           created_at: string
           deleted_at: string | null
           delivered_at: string | null
           delivered_by: string | null
+          delivered_by_id: string | null
           id: string
-          items: Json
+          items: NonNullable<Json>
           notes: string | null
           order_number: number
           requested_at: string
+          requested_by_id: string | null
           selfie_url: string | null
           signature_url: string | null
           site_id: string | null
@@ -67,21 +37,22 @@ export type Database = {
           updated_at: string
           worker_id: string
         }
+        ComputedFields: never
         Insert: {
-          cancelled_by_id?: string | null
-          delivered_by_id?: string | null
-          requested_by_id?: string | null
           cancellation_reason?: string | null
           cancelled_by?: string | null
+          cancelled_by_id?: string | null
           created_at?: string
           deleted_at?: string | null
           delivered_at?: string | null
           delivered_by?: string | null
+          delivered_by_id?: string | null
           id?: string
-          items?: Json
+          items?: NonNullable<Json>
           notes?: string | null
           order_number?: number
           requested_at?: string
+          requested_by_id?: string | null
           selfie_url?: string | null
           signature_url?: string | null
           site_id?: string | null
@@ -90,20 +61,20 @@ export type Database = {
           worker_id: string
         }
         Update: {
-          cancelled_by_id?: string | null
-          delivered_by_id?: string | null
-          requested_by_id?: string | null
           cancellation_reason?: string | null
           cancelled_by?: string | null
+          cancelled_by_id?: string | null
           created_at?: string
           deleted_at?: string | null
           delivered_at?: string | null
           delivered_by?: string | null
+          delivered_by_id?: string | null
           id?: string
-          items?: Json
+          items?: NonNullable<Json>
           notes?: string | null
           order_number?: number
           requested_at?: string
+          requested_by_id?: string | null
           selfie_url?: string | null
           signature_url?: string | null
           site_id?: string | null
@@ -112,6 +83,27 @@ export type Database = {
           worker_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "almoxarifado_orders_cancelled_by_id_fkey"
+            columns: ["cancelled_by_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "almoxarifado_orders_delivered_by_id_fkey"
+            columns: ["delivered_by_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "almoxarifado_orders_requested_by_id_fkey"
+            columns: ["requested_by_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "almoxarifado_orders_site_id_fkey"
             columns: ["site_id"]
@@ -124,6 +116,45 @@ export type Database = {
             columns: ["worker_id"]
             isOneToOne: false
             referencedRelation: "workers"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      audit_log: {
+        Row: {
+          action: string
+          changed_at: string
+          changed_by: string | null
+          changed_fields: NonNullable<Json>
+          id: number
+          record_id: string
+          table_name: string
+        }
+        ComputedFields: never
+        Insert: {
+          action: string
+          changed_at?: string
+          changed_by?: string | null
+          changed_fields: NonNullable<Json>
+          id?: never
+          record_id: string
+          table_name: string
+        }
+        Update: {
+          action?: string
+          changed_at?: string
+          changed_by?: string | null
+          changed_fields?: NonNullable<Json>
+          id?: never
+          record_id?: string
+          table_name?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "audit_log_changed_by_fkey"
+            columns: ["changed_by"]
+            isOneToOne: false
+            referencedRelation: "users"
             referencedColumns: ["id"]
           },
         ]
@@ -145,6 +176,7 @@ export type Database = {
           updated_at: string
           website: string | null
         }
+        ComputedFields: never
         Insert: {
           address?: string | null
           cnpj: string
@@ -199,6 +231,7 @@ export type Database = {
           status: string | null
           updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           address?: string | null
           city?: string | null
@@ -241,9 +274,6 @@ export type Database = {
       }
       disciplinary_records: {
         Row: {
-          void_reason: string | null
-          voided_at: string | null
-          voided_by: string | null
           applied_at: string
           applied_by: string | null
           applied_by_id: string | null
@@ -253,12 +283,13 @@ export type Database = {
           pdf_url: string | null
           title: string
           type: Database["public"]["Enums"]["disciplinary_type"]
+          void_reason: string | null
+          voided_at: string | null
+          voided_by: string | null
           worker_id: string
         }
+        ComputedFields: never
         Insert: {
-          void_reason?: string | null
-          voided_at?: string | null
-          voided_by?: string | null
           applied_at?: string
           applied_by?: string | null
           applied_by_id?: string | null
@@ -268,12 +299,12 @@ export type Database = {
           pdf_url?: string | null
           title: string
           type: Database["public"]["Enums"]["disciplinary_type"]
-          worker_id: string
-        }
-        Update: {
           void_reason?: string | null
           voided_at?: string | null
           voided_by?: string | null
+          worker_id: string
+        }
+        Update: {
           applied_at?: string
           applied_by?: string | null
           applied_by_id?: string | null
@@ -283,9 +314,26 @@ export type Database = {
           pdf_url?: string | null
           title?: string
           type?: Database["public"]["Enums"]["disciplinary_type"]
+          void_reason?: string | null
+          voided_at?: string | null
+          voided_by?: string | null
           worker_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "disciplinary_records_applied_by_id_fkey"
+            columns: ["applied_by_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "disciplinary_records_voided_by_fkey"
+            columns: ["voided_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "disciplinary_records_worker_id_fkey"
             columns: ["worker_id"]
@@ -297,8 +345,6 @@ export type Database = {
       }
       epi_assignments: {
         Row: {
-          created_at: string | null
-          created_by: string | null
           assigned_at: string
           audit_selfie_url: string | null
           biometric_match_score: number | null
@@ -308,25 +354,29 @@ export type Database = {
             | Database["public"]["Enums"]["item_condition"]
             | null
           condition_on_return: string | null
+          created_at: string | null
+          created_by: string | null
           deleted_at: string | null
           digital_signature_url: string | null
           evidence_type: string | null
           expected_return_date: string | null
           generated_pdf_url: string | null
           id: string
+          lifecycle_status: string | null
           liveness_verified: boolean | null
           order_id: string | null
           quantity: number
+          return_notes: string | null
           return_signature_url: string | null
           returned_at: string | null
+          returned_by: string | null
           site_id: string | null
           tracking_code: string | null
           unit_price_at_delivery: number
           worker_id: string
         }
+        ComputedFields: never
         Insert: {
-          created_at?: string | null
-          created_by?: string | null
           assigned_at?: string
           audit_selfie_url?: string | null
           biometric_match_score?: number | null
@@ -336,25 +386,28 @@ export type Database = {
             | Database["public"]["Enums"]["item_condition"]
             | null
           condition_on_return?: string | null
+          created_at?: string | null
+          created_by?: string | null
           deleted_at?: string | null
           digital_signature_url?: string | null
           evidence_type?: string | null
           expected_return_date?: string | null
           generated_pdf_url?: string | null
           id?: string
+          lifecycle_status?: never
           liveness_verified?: boolean | null
           order_id?: string | null
           quantity?: number
+          return_notes?: string | null
           return_signature_url?: string | null
           returned_at?: string | null
+          returned_by?: string | null
           site_id?: string | null
           tracking_code?: string | null
           unit_price_at_delivery?: number
           worker_id: string
         }
         Update: {
-          created_at?: string | null
-          created_by?: string | null
           assigned_at?: string
           audit_selfie_url?: string | null
           biometric_match_score?: number | null
@@ -364,17 +417,22 @@ export type Database = {
             | Database["public"]["Enums"]["item_condition"]
             | null
           condition_on_return?: string | null
+          created_at?: string | null
+          created_by?: string | null
           deleted_at?: string | null
           digital_signature_url?: string | null
           evidence_type?: string | null
           expected_return_date?: string | null
           generated_pdf_url?: string | null
           id?: string
+          lifecycle_status?: never
           liveness_verified?: boolean | null
           order_id?: string | null
           quantity?: number
+          return_notes?: string | null
           return_signature_url?: string | null
           returned_at?: string | null
+          returned_by?: string | null
           site_id?: string | null
           tracking_code?: string | null
           unit_price_at_delivery?: number
@@ -386,6 +444,34 @@ export type Database = {
             columns: ["catalog_id"]
             isOneToOne: false
             referencedRelation: "epi_catalog"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "epi_assignments_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "epi_assignments_order_id_fkey"
+            columns: ["order_id"]
+            isOneToOne: false
+            referencedRelation: "almoxarifado_orders"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "epi_assignments_returned_by_fkey"
+            columns: ["returned_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "epi_assignments_site_id_fkey"
+            columns: ["site_id"]
+            isOneToOne: false
+            referencedRelation: "construction_sites"
             referencedColumns: ["id"]
           },
           {
@@ -427,6 +513,7 @@ export type Database = {
           unit_price: number
           updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           brand?: string | null
           ca_number?: string | null
@@ -444,12 +531,12 @@ export type Database = {
           image_url?: string | null
           item_type?: string
           lifespan_days?: number | null
-          min_stock?: number | null
+          min_stock?: never
           minimum_stock?: number | null
           model?: string | null
           name: string
           observations?: string | null
-          recommended_lifespan_days?: number | null
+          recommended_lifespan_days?: never
           status?: string | null
           tracking_code?: string | null
           unit?: string
@@ -473,12 +560,12 @@ export type Database = {
           image_url?: string | null
           item_type?: string
           lifespan_days?: number | null
-          min_stock?: number | null
+          min_stock?: never
           minimum_stock?: number | null
           model?: string | null
           name?: string
           observations?: string | null
-          recommended_lifespan_days?: number | null
+          recommended_lifespan_days?: never
           status?: string | null
           tracking_code?: string | null
           unit?: string
@@ -502,6 +589,7 @@ export type Database = {
           total_price: number | null
           unit_price: number
         }
+        ComputedFields: never
         Insert: {
           arrival_date?: string
           catalog_id: string
@@ -513,7 +601,7 @@ export type Database = {
           registered_by?: string | null
           site_id?: string | null
           supplier?: string | null
-          total_price?: number | null
+          total_price?: never
           unit_price: number
         }
         Update: {
@@ -527,7 +615,7 @@ export type Database = {
           registered_by?: string | null
           site_id?: string | null
           supplier?: string | null
-          total_price?: number | null
+          total_price?: never
           unit_price?: number
         }
         Relationships: [
@@ -559,6 +647,7 @@ export type Database = {
           transaction_type: string
           worker_id: string | null
         }
+        ComputedFields: never
         Insert: {
           catalog_id: string
           created_at?: string
@@ -613,6 +702,7 @@ export type Database = {
           site_id: string
           updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           catalog_id: string
           id?: string
@@ -661,6 +751,7 @@ export type Database = {
           sent_at: string
           status: Database["public"]["Enums"]["transfer_status"]
         }
+        ComputedFields: never
         Insert: {
           catalog_id: string
           created_at?: string | null
@@ -729,6 +820,7 @@ export type Database = {
           logo_url: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           company_name?: string | null
           created_at?: string
@@ -762,6 +854,7 @@ export type Database = {
           title: string
           workload_hours: number
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           default_validity_months?: number
@@ -788,10 +881,11 @@ export type Database = {
           email: string
           full_name: string
           id: string
-          permissions: Json
+          permissions: NonNullable<Json>
           role: Database["public"]["Enums"]["user_role"]
           updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           custom_role?: string | null
@@ -799,7 +893,7 @@ export type Database = {
           email: string
           full_name: string
           id: string
-          permissions?: Json
+          permissions?: NonNullable<Json>
           role?: Database["public"]["Enums"]["user_role"]
           updated_at?: string | null
         }
@@ -810,7 +904,7 @@ export type Database = {
           email?: string
           full_name?: string
           id?: string
-          permissions?: Json
+          permissions?: NonNullable<Json>
           role?: Database["public"]["Enums"]["user_role"]
           updated_at?: string | null
         }
@@ -818,9 +912,6 @@ export type Database = {
       }
       worker_asos: {
         Row: {
-          void_reason: string | null
-          voided_at: string | null
-          voided_by: string | null
           created_at: string | null
           doctor_name: string | null
           document_url: string | null
@@ -831,12 +922,13 @@ export type Database = {
           type: Database["public"]["Enums"]["aso_type"]
           valid_until: string
           validity_years: number
+          void_reason: string | null
+          voided_at: string | null
+          voided_by: string | null
           worker_id: string
         }
+        ComputedFields: never
         Insert: {
-          void_reason?: string | null
-          voided_at?: string | null
-          voided_by?: string | null
           created_at?: string | null
           doctor_name?: string | null
           document_url?: string | null
@@ -847,12 +939,12 @@ export type Database = {
           type: Database["public"]["Enums"]["aso_type"]
           valid_until: string
           validity_years: number
-          worker_id: string
-        }
-        Update: {
           void_reason?: string | null
           voided_at?: string | null
           voided_by?: string | null
+          worker_id: string
+        }
+        Update: {
           created_at?: string | null
           doctor_name?: string | null
           document_url?: string | null
@@ -863,9 +955,19 @@ export type Database = {
           type?: Database["public"]["Enums"]["aso_type"]
           valid_until?: string
           validity_years?: number
+          void_reason?: string | null
+          voided_at?: string | null
+          voided_by?: string | null
           worker_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "worker_asos_voided_by_fkey"
+            columns: ["voided_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "worker_asos_worker_id_fkey"
             columns: ["worker_id"]
@@ -883,6 +985,7 @@ export type Database = {
           start_date: string
           worker_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -917,6 +1020,7 @@ export type Database = {
           start_date: string | null
           worker_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           created_by?: string | null
@@ -947,45 +1051,46 @@ export type Database = {
       }
       worker_trainings: {
         Row: {
-          void_reason: string | null
-          voided_at: string | null
-          voided_by: string | null
           completed_at: string
           created_at: string | null
           id: string
           instructor_name: string
           notes: string | null
-          photos_urls: Json
+          photos_urls: NonNullable<Json>
           training_id: string
           valid_until: string
+          void_reason: string | null
+          voided_at: string | null
+          voided_by: string | null
           worker_id: string
         }
+        ComputedFields: never
         Insert: {
-          void_reason?: string | null
-          voided_at?: string | null
-          voided_by?: string | null
           completed_at: string
           created_at?: string | null
           id?: string
           instructor_name: string
           notes?: string | null
-          photos_urls?: Json
+          photos_urls?: NonNullable<Json>
           training_id: string
           valid_until: string
-          worker_id: string
-        }
-        Update: {
           void_reason?: string | null
           voided_at?: string | null
           voided_by?: string | null
+          worker_id: string
+        }
+        Update: {
           completed_at?: string
           created_at?: string | null
           id?: string
           instructor_name?: string
           notes?: string | null
-          photos_urls?: Json
+          photos_urls?: NonNullable<Json>
           training_id?: string
           valid_until?: string
+          void_reason?: string | null
+          voided_at?: string | null
+          voided_by?: string | null
           worker_id?: string
         }
         Relationships: [
@@ -994,6 +1099,13 @@ export type Database = {
             columns: ["training_id"]
             isOneToOne: false
             referencedRelation: "training_catalog"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "worker_trainings_voided_by_fkey"
+            columns: ["voided_by"]
+            isOneToOne: false
+            referencedRelation: "users"
             referencedColumns: ["id"]
           },
           {
@@ -1034,6 +1146,7 @@ export type Database = {
           updated_at: string | null
           work_sector: string | null
         }
+        ComputedFields: never
         Insert: {
           admission_date?: string | null
           apt_for_confined_space?: boolean
@@ -1047,7 +1160,7 @@ export type Database = {
           current_role?: string | null
           current_site_id?: string | null
           deleted_at?: string | null
-          department?: string | null
+          department?: never
           email?: string | null
           facial_descriptor?: Json | null
           full_name: string
@@ -1075,7 +1188,7 @@ export type Database = {
           current_role?: string | null
           current_site_id?: string | null
           deleted_at?: string | null
-          department?: string | null
+          department?: never
           email?: string | null
           facial_descriptor?: Json | null
           full_name?: string
@@ -1121,11 +1234,21 @@ export type Database = {
         Returns: boolean
       }
       assign_epi: {
-        Args: { p_catalog_id: string; p_quantity?: number; p_worker_id: string }
+        Args: {
+          p_catalog_id: string
+          p_quantity?: number
+          p_selfie_url?: string
+          p_signature_url?: string
+          p_worker_id: string
+        }
         Returns: boolean
       }
       bulk_assign_epis: {
         Args: { p_assignments: Json; p_worker_id: string }
+        Returns: boolean
+      }
+      can_manage_role: {
+        Args: { p_target: Database["public"]["Enums"]["user_role"] }
         Returns: boolean
       }
       cancel_or_delete_almoxarifado_order: {
@@ -1141,17 +1264,22 @@ export type Database = {
         }
         Returns: Json
       }
+      current_user_role: {
+        Args: Record<PropertyKey, never>
+        Returns: Database["public"]["Enums"]["user_role"]
+      }
       discard_epi: {
         Args: {
           p_catalog_id: string
           p_notes?: string
           p_quantity: number
           p_reason: string
+          p_site_id?: string
         }
         Returns: boolean
       }
       get_dashboard_alerts: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           alert_type: string
           assignment_id: string
@@ -1163,7 +1291,18 @@ export type Database = {
           worker_name: string
         }[]
       }
+      get_dashboard_summary: { Args: { p_site_id?: string }; Returns: Json }
       is_valid_cpf: { Args: { cpf: string }; Returns: boolean }
+      register_epi_loss_atomic: {
+        Args: {
+          p_assignment_id: string
+          p_observations?: string
+          p_reason: string
+          p_selfie_url?: string
+          p_signature_url?: string
+        }
+        Returns: string
+      }
       register_stock_entry: {
         Args: {
           p_catalog_id: string
@@ -1176,10 +1315,22 @@ export type Database = {
         }
         Returns: Json
       }
+      replace_epi_atomic: {
+        Args: {
+          p_new_catalog_id: string
+          p_old_assignment_id: string
+          p_selfie_url?: string
+          p_signature_url: string
+          p_worker_id: string
+        }
+        Returns: string
+      }
       return_epi: {
         Args: {
           p_assignment_id: string
-          p_condition?: Database["public"]["Enums"]["item_condition"]
+          p_condition?: string
+          p_return_notes?: string
+          p_return_signature_url?: string
         }
         Returns: boolean
       }

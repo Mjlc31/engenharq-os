@@ -32,6 +32,8 @@ import { useToast } from '../../../components/ui/Toast';
 import { ValidityBadge } from '../../../components/ui/ValidityBadge';
 import { StatusFilter } from '../../ui/StatusFilter';
 import { useSituacaoParam } from '../../../hooks/useSituacaoParam';
+import { usePermission } from '../../../hooks/usePermission';
+import { useDebounce } from '../../../hooks/useDebounce';
 import { caPending as caPendingStatus, stockLevel } from '../../../lib/compliance';
 
 const SITUACOES = ['todos', 'ca', 'estoque'] as const;
@@ -73,9 +75,13 @@ export function CatalogTab({
 }: CatalogTabProps) {
   const { role } = useAuth();
   const { toast } = useToast();
+  const canCreate = usePermission('estoque', 'create');
+  const canEdit = usePermission('estoque', 'edit');
+  const canDiscard = usePermission('estoque', 'descarte');
   
   // Search and Filters
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 250);
   const [catalogCategoryFilter, setCatalogCategoryFilter] = useState('Todas as categorias');
   const [itemTypeFilter, setItemTypeFilter] = useState<'ALL' | 'EPI' | 'MATERIAL' | 'FERRAMENTA'>('ALL');
   const [situacao, setSituacao] = useSituacaoParam<Situacao>(SITUACOES, 'todos');
@@ -139,6 +145,7 @@ export function CatalogTab({
   const [isDiscardModalOpen, setIsDiscardModalOpen] = useState(false);
   const [discardItem, setDiscardItem] = useState<EpiCatalog | null>(null);
   const [discardQty, setDiscardQty] = useState<number | ''>(1);
+  const [discardSiteId, setDiscardSiteId] = useState<string>('');
   const [discardReason, setDiscardReason] = useState<'PAGO' | 'NAO_DEVOLVIDO' | 'PAGO_E_NAO_DEVOLVIDO' | 'DESGASTE_NATURAL' | 'DANIFICADO'>('DESGASTE_NATURAL');
   const [discardNotes, setDiscardNotes] = useState('');
   const [isSubmittingDiscard, setIsSubmittingDiscard] = useState(false);
@@ -214,8 +221,8 @@ export function CatalogTab({
         if (itemT !== itemTypeFilter) return false;
       }
       if (situacao !== 'todos' && !situacaoMatch[situacao](c)) return false;
-      const searchL = search.toLowerCase();
-      const matchesSearch = c.name.toLowerCase().includes(searchL) || 
+      const searchL = debouncedSearch.toLowerCase();
+      const matchesSearch = !searchL || c.name.toLowerCase().includes(searchL) || 
                             (c.brand && c.brand.toLowerCase().includes(searchL)) ||
                             (c.model && c.model.toLowerCase().includes(searchL)) ||
                             (c.code && c.code.toLowerCase().includes(searchL)) ||
@@ -233,7 +240,7 @@ export function CatalogTab({
 
       return matchesSearch && matchesCategory && matchesSite;
     });
-  }, [catalogs, itemTypeFilter, search, catalogCategoryFilter, selectedSiteId, onlyWithStockInSite, siteInventoryMap, situacao, situacaoMatch]);
+  }, [catalogs, itemTypeFilter, debouncedSearch, catalogCategoryFilter, selectedSiteId, onlyWithStockInSite, siteInventoryMap, situacao, situacaoMatch]);
 
   const catalogTotalPages = Math.max(1, Math.ceil(filteredCatalogs.length / catalogItemsPerPage));
   const paginatedCatalogs = filteredCatalogs.slice(
@@ -337,14 +344,20 @@ export function CatalogTab({
       observations: catObservations || null
     };
 
+    const stockVal = catInitialStock !== '' ? Number(catInitialStock) : 0;
+    const targetSiteId = catSiteId || (selectedSiteId !== 'ALL' ? selectedSiteId : '');
+    if (!editingCatalog && stockVal > 0 && !targetSiteId) {
+      toast({ type: 'error', title: 'Obra obrigatória', message: 'Selecione a obra que receberá o saldo inicial.' });
+      return;
+    }
+
     setIsSavingCatalog(true);
     try {
-      const stockVal = catInitialStock !== '' ? Number(catInitialStock) : 0;
       await saveCatalog(
         payload, 
         editingCatalog?.id, 
         stockVal,
-        catSiteId || (selectedSiteId !== 'ALL' ? selectedSiteId : undefined)
+        targetSiteId || undefined
       );
       toast({ 
         type: 'success', 
@@ -364,9 +377,13 @@ export function CatalogTab({
 
   const handleAddStock = async () => {
     if (!stockItem || !stockAmount || stockAmount <= 0) return;
+    const targetSiteId = stockSiteId || (selectedSiteId !== 'ALL' ? selectedSiteId : '');
+    if (!targetSiteId) {
+      toast({ type: 'error', title: 'Obra obrigatória', message: 'Selecione a obra de destino para a entrada.' });
+      return;
+    }
     setIsUpdatingStock(true);
     try {
-      const targetSiteId = stockSiteId || (selectedSiteId !== 'ALL' ? selectedSiteId : undefined);
       await inventoryService.registerPurchase({
         catalog_id: stockItem.id,
         site_id: targetSiteId,
@@ -445,10 +462,15 @@ export function CatalogTab({
 
   const handleConfirmDiscard = async () => {
     if (!discardItem || !discardQty || discardQty <= 0) return;
+    if (!discardSiteId) {
+      toast({ type: 'error', title: 'Obra obrigatória', message: 'Selecione a obra de origem do descarte.' });
+      return;
+    }
     setIsSubmittingDiscard(true);
     try {
       await inventoryService.discardStock({
         catalogId: discardItem.id,
+        siteId: discardSiteId,
         quantity: Number(discardQty),
         reason: discardReason,
         notes: discardNotes
@@ -457,6 +479,7 @@ export function CatalogTab({
       setIsDiscardModalOpen(false);
       setDiscardItem(null);
       setDiscardQty(1);
+      setDiscardSiteId('');
       setDiscardNotes('');
       if (onRefresh) onRefresh();
     } catch (err: any) {
@@ -469,9 +492,14 @@ export function CatalogTab({
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files || e.target.files.length === 0) return;
     setUploadingImage(true);
-    const url = await uploadImage(e.target.files[0], 'epi-images');
-    if (url) setCatImageUrl(url);
-    setUploadingImage(false);
+    try {
+      const url = await uploadImage(e.target.files[0], 'epi-images');
+      if (url) setCatImageUrl(url);
+    } catch (err: any) {
+      toast({ type: 'error', title: 'Erro no upload', message: err.message || 'Não foi possível enviar a imagem.' });
+    } finally {
+      setUploadingImage(false);
+    }
   };
 
   const loadPurchases = async () => {
@@ -585,16 +613,18 @@ export function CatalogTab({
               <span>Histórico de Compras</span>
             </button>
 
-            <button 
-              onClick={openNewCatalogModal}
-              className="bg-primary-dark text-primary-foreground font-semibold py-2 px-4 rounded-lg flex items-center gap-2 text-sm shadow-md hover:opacity-90 transition-opacity cursor-pointer"
-            >
-              <Plus className="w-4 h-4" /> + Novo Item
-            </button>
+            {canCreate && (
+              <button 
+                onClick={openNewCatalogModal}
+                className="bg-primary-dark text-primary-foreground font-semibold py-2 px-4 rounded-lg flex items-center gap-2 text-sm shadow-md hover:opacity-90 transition-opacity cursor-pointer"
+              >
+                <Plus className="w-4 h-4" /> + Novo Item
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Filtro Rápido por Tipo de Item: Todos | Materiais | EPIs */}
+        {/* Filtro Rápido por Tipo de Item: Todos | Materiais | EPIs | Ferramentas */}
         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border/60">
           <span className="text-xs font-semibold text-muted uppercase tracking-wider mr-1">Tipo de Item:</span>
           <button
@@ -631,6 +661,18 @@ export function CatalogTab({
           >
             <HardHat className="w-3.5 h-3.5" />
             <span>EPIs - NR-6 ({typeCounts.epis})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => { setItemTypeFilter('FERRAMENTA'); setCatalogCurrentPage(1); }}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer border ${
+              itemTypeFilter === 'FERRAMENTA'
+                ? 'bg-primary text-white border-primary shadow-xs'
+                : 'bg-background border-border text-muted hover:text-foreground hover:bg-surface-hover'
+            }`}
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            <span>Ferramentas ({typeCounts.ferramentas})</span>
           </button>
         </div>
 
@@ -714,196 +756,62 @@ export function CatalogTab({
               </tr>
             </thead>
             <tbody className="text-sm">
-              {paginatedCatalogs.map(cat => {
-                const unitPrice = cat.unit_price || 0;
-                const generalStock = cat.current_stock || 0;
-                const isMaterial = cat.item_type === 'MATERIAL';
-                
-                // Saldo específico da obra selecionada (ou geral)
-                const siteSpecificStock = selectedSiteId !== 'ALL' 
-                  ? (siteInventoryMap.get(`${selectedSiteId}_${cat.id}`) || 0)
-                  : generalStock;
-
-                const displayStock = selectedSiteId !== 'ALL' ? siteSpecificStock : generalStock;
-                const displayTotalValue = unitPrice * displayStock;
-                const isUnderMinimum = displayStock <= (cat.minimum_stock || 0);
-
-                const distributions = catalogDistributionMap.get(cat.id) || [];
-
-                return (
-                  <tr key={cat.id} className="border-b border-border hover:bg-surface-hover/30 transition-colors">
-                    <td className="p-4">
-                      <div className="flex items-center gap-3">
-                        {cat.image_url ? (
-                           <img src={cat.image_url} alt={cat.name} className="w-10 h-10 rounded-md object-cover border border-border" />
-                        ) : (
-                           <div className="w-10 h-10 rounded-md bg-surface-hover border border-border flex items-center justify-center">
-                             {isMaterial ? (
-                               <Boxes className="w-5 h-5 text-amber-400" />
-                             ) : (
-                               <HardHat className="w-5 h-5 text-muted" />
-                             )}
-                           </div>
-                        )}
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-foreground">{cat.name}</span>
-                            {isMaterial ? (
-                              <span className="px-1.5 py-0.2 rounded text-[10px] font-bold uppercase tracking-wider bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                                Material
-                              </span>
-                            ) : (
-                              <span className="px-1.5 py-0.2 rounded text-[10px] font-bold uppercase tracking-wider bg-blue-500/10 text-blue-400 border border-blue-500/20">
-                                EPI
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-xs text-muted">
-                            {cat.brand || 'Sem marca'} {cat.model ? `• ${cat.model}` : ''}
-                            {cat.code && <span className="ml-2 font-mono text-[11px] bg-background px-1.5 py-0.5 rounded border border-border">{cat.code}</span>}
-                          </div>
-                          {/* Mini badges das obras onde está alocado quando na visão geral */}
-                          {selectedSiteId === 'ALL' && distributions.length > 0 && (
-                            <div className="flex flex-wrap gap-1 mt-1">
-                              {distributions.slice(0, 3).map(dist => (
-                                <span key={dist.siteId} className="text-[11px] bg-primary/10 text-primary font-medium px-1.5 py-0.2 rounded border border-primary/20">
-                                  {dist.siteName}: <strong>{dist.quantity} {cat.unit || 'un'}</strong>
-                                </span>
-                              ))}
-                              {distributions.length > 3 && (
-                                <span className="text-[11px] text-muted">+{distributions.length - 3} obras</span>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </td>
-                    <td className="p-4 text-foreground text-xs">{cat.category}</td>
-                    <td className="p-4">
-                      {isMaterial ? (
-                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium bg-surface-hover text-muted border border-border">
-                          <span>Material (Sem CA)</span>
-                        </div>
-                      ) : (
-                        <>
-                          <div className="font-medium text-foreground">CA: {cat.ca_number || 'S/N'}</div>
-                          <div className="mt-1">
-                            <ValidityBadge date={cat.ca_validity} />
-                          </div>
-                        </>
-                      )}
-                    </td>
-                    <td className="p-4 text-right font-mono font-medium text-foreground">
-                      R$ {unitPrice.toFixed(2)}
-                    </td>
-                    <td className="p-4 text-center">
-                      <div className="flex flex-col items-center">
-                        <span className={`font-bold text-base font-mono ${isUnderMinimum ? 'text-red-500' : 'text-emerald-500'}`}>
-                          {displayStock} {cat.unit || 'un'}
-                        </span>
-                        {selectedSiteId !== 'ALL' ? (
-                          <span className="text-[11px] text-muted font-mono">
-                            Empresa: {generalStock} {cat.unit || 'un'}
-                          </span>
-                        ) : (
-                          cat.minimum_stock !== null && cat.minimum_stock !== undefined && (
-                            <span className="text-[11px] text-muted font-mono">Mín: {cat.minimum_stock} {cat.unit || 'un'}</span>
-                          )
-                        )}
-                      </div>
-                    </td>
-                    <td className="p-4 text-right font-mono font-bold text-primary">
-                      R$ {displayTotalValue.toFixed(2)}
-                    </td>
-                    <td className="p-4">
-                      <div className="flex justify-end gap-1.5 items-center">
-                        {/* Entrada de Estoque / Compra */}
-                        <button 
-                          onClick={() => { 
-                            setStockItem(cat); 
-                            setStockUnitPrice(cat.unit_price || ''); 
-                            setStockSiteId(selectedSiteId !== 'ALL' ? selectedSiteId : '');
-                            setIsAddingStock(true); 
-                          }} 
-                          className="p-1.5 text-emerald-500 hover:bg-emerald-500/10 rounded-md transition-colors" 
-                          title="Adicionar Entrada / Compra para este EPI"
-                        >
-                          <ArrowDownCircle className="w-4 h-4" />
-                        </button>
-
-                        {/* Ajustar Estoque por Obra */}
-                        {sites.length > 0 && updateSiteStock && (
-                          <button 
-                            onClick={() => {
-                              setAdjustingCatalog(cat);
-                              const targetSite = selectedSiteId !== 'ALL' ? selectedSiteId : (sites[0]?.id || '');
-                              setAdjustingSiteId(targetSite);
-                              const currentQty = siteInventoryMap.get(`${targetSite}_${cat.id}`) ?? 0;
-                              setAdjustingQty(currentQty);
-                              setIsAdjustingSiteStock(true);
-                            }}
-                            className="p-1.5 text-blue-500 hover:bg-blue-500/10 rounded-md transition-colors"
-                            title="Ajustar saldo deste EPI na Obra"
-                          >
-                            <Building2 className="w-4 h-4" />
-                          </button>
-                        )}
-
-                        {/* Descarte */}
-                        <button 
-                          onClick={() => { 
-                            setDiscardItem(cat); 
-                            setDiscardQty(1); 
-                            setIsDiscardModalOpen(true); 
-                          }}
-                          className="p-1.5 text-amber-500 hover:bg-amber-500/10 rounded-md transition-colors"
-                          title="Registrar Descarte de EPI"
-                        >
-                          <AlertTriangle className="w-4 h-4" />
-                        </button>
-
-                        {/* Editar */}
-                        <button 
-                          onClick={() => handleEdit(cat)} 
-                          className="p-1.5 text-muted hover:text-foreground hover:bg-surface-hover rounded-md transition-colors" 
-                          title="Editar Cadastro e Saldo do EPI"
-                        >
-                          <Edit2 className="w-4 h-4" />
-                        </button>
-
-                        {/* Excluir */}
-                        {role && ['ADMIN', 'SAFETY_ENGINEER'].includes(role) && (
-                          <button 
-                            onClick={() => setDeleteConfirmCatalog(cat)} 
-                            className="p-1.5 text-muted hover:text-red-500 hover:bg-red-500/10 rounded-md transition-colors" 
-                            title="Excluir EPI"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
+              {paginatedCatalogs.map(cat => (
+                <CatalogTableRow
+                  key={cat.id}
+                  cat={cat}
+                  selectedSiteId={selectedSiteId}
+                  siteInventoryMap={siteInventoryMap}
+                  distributions={catalogDistributionMap.get(cat.id) || []}
+                  role={role}
+                  canCreate={canCreate}
+                  canEdit={canEdit}
+                  canDiscard={canDiscard}
+                  hasSites={sites.length > 0 && Boolean(updateSiteStock)}
+                  onOpenStock={() => {
+                    setStockItem(cat);
+                    setStockUnitPrice(cat.unit_price || '');
+                    setStockSiteId(selectedSiteId !== 'ALL' ? selectedSiteId : '');
+                    setIsAddingStock(true);
+                  }}
+                  onOpenAdjust={() => {
+                    setAdjustingCatalog(cat);
+                    const targetSite = selectedSiteId !== 'ALL' ? selectedSiteId : (sites[0]?.id || '');
+                    setAdjustingSiteId(targetSite);
+                    const currentQty = siteInventoryMap.get(`${targetSite}_${cat.id}`) ?? 0;
+                    setAdjustingQty(currentQty);
+                    setIsAdjustingSiteStock(true);
+                  }}
+                  onOpenDiscard={() => {
+                    setDiscardItem(cat);
+                    setDiscardQty(1);
+                    setDiscardSiteId(selectedSiteId !== 'ALL' ? selectedSiteId : (sites[0]?.id || ''));
+                    setIsDiscardModalOpen(true);
+                  }}
+                  onEdit={() => handleEdit(cat)}
+                  onDelete={() => setDeleteConfirmCatalog(cat)}
+                />
+              ))}
 
               {paginatedCatalogs.length === 0 && (
                 <tr>
                   <td colSpan={7} className="p-12 text-center text-muted">
                     <div className="flex flex-col items-center justify-center space-y-3">
                       <Shield className="w-10 h-10 text-muted opacity-40" />
-                      <p className="font-medium text-foreground">Nenhum EPI encontrado com os filtros atuais.</p>
+                      <p className="font-medium text-foreground">Nenhum item encontrado com os filtros atuais.</p>
                       <p className="text-xs text-muted max-w-sm">
                         {selectedSiteId !== 'ALL' 
-                          ? `Não foram encontrados EPIs alocados na obra selecionada. Você pode cadastrar um novo EPI ou ajustar o saldo.`
-                          : `Cadastre os equipamentos de proteção para dar início ao controle de estoque e entregas.`}
+                          ? `Não foram encontrados itens alocados na obra selecionada. Você pode cadastrar um novo item ou ajustar o saldo.`
+                          : `Cadastre os equipamentos de proteção, materiais ou ferramentas para dar início ao controle de estoque.`}
                       </p>
-                      <button
-                        onClick={openNewCatalogModal}
-                        className="mt-2 bg-primary-dark text-primary-foreground text-xs font-semibold px-4 py-2 rounded-lg flex items-center gap-1.5"
-                      >
-                        <Plus className="w-3.5 h-3.5" /> + Cadastrar EPI Agora
-                      </button>
+                      {canCreate && (
+                        <button
+                          onClick={openNewCatalogModal}
+                          className="mt-2 bg-primary-dark text-primary-foreground text-xs font-semibold px-4 py-2 rounded-lg flex items-center gap-1.5"
+                        >
+                          <Plus className="w-3.5 h-3.5" /> + Cadastrar Item Agora
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -946,7 +854,7 @@ export function CatalogTab({
               <div>
                 <h2 className="text-xl font-bold text-foreground">
                   {editingCatalog 
-                    ? (catItemType === 'EPI' ? 'Editar EPI' : 'Editar Material de Construção') 
+                    ? (catItemType === 'EPI' ? 'Editar EPI' : catItemType === 'FERRAMENTA' ? 'Editar Ferramenta' : 'Editar Material de Construção') 
                     : 'Cadastrar Novo Item no Estoque'}
                 </h2>
                 <p className="text-xs text-muted mt-0.5">
@@ -964,7 +872,7 @@ export function CatalogTab({
                 <label className="block text-xs font-semibold uppercase tracking-wider text-muted mb-1.5">
                   Tipo de Cadastro
                 </label>
-                <div className="grid grid-cols-2 gap-2 p-1 bg-background border border-border rounded-xl">
+                <div className="grid grid-cols-3 gap-2 p-1 bg-background border border-border rounded-xl">
                   <button
                     type="button"
                     onClick={() => {
@@ -981,7 +889,7 @@ export function CatalogTab({
                     }`}
                   >
                     <HardHat className="w-4 h-4" />
-                    <span>EPI (Equipamento NR-6)</span>
+                    <span>EPI (NR-6)</span>
                   </button>
 
                   <button
@@ -1000,7 +908,26 @@ export function CatalogTab({
                     }`}
                   >
                     <Boxes className="w-4 h-4" />
-                    <span>Material de Construção / Insumo</span>
+                    <span>Material</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCatItemType('FERRAMENTA');
+                      if (NR6_CATEGORIES.includes(catCategory)) {
+                        setCatCategory('Ferramentas e Equipamentos');
+                      }
+                      setCatUnit('un');
+                    }}
+                    className={`flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      catItemType === 'FERRAMENTA'
+                        ? 'bg-primary text-white shadow-xs'
+                        : 'text-muted hover:text-foreground'
+                    }`}
+                  >
+                    <Wrench className="w-4 h-4" />
+                    <span>Ferramenta</span>
                   </button>
                 </div>
               </div>
@@ -1035,8 +962,8 @@ export function CatalogTab({
                 </div>
               </div>
 
-              {/* Unidade de Medida (Destaque para Materiais) */}
-              {catItemType === 'MATERIAL' && (
+              {/* Unidade de Medida (Destaque para Materiais e Ferramentas) */}
+              {catItemType !== 'EPI' && (
                 <div className="p-3 bg-surface-hover/30 border border-border rounded-lg space-y-2">
                   <label className="block text-xs font-semibold uppercase tracking-wider text-muted">
                     Unidade de Medida do Material *
@@ -1201,7 +1128,7 @@ export function CatalogTab({
                       onChange={e => setCatSiteId(e.target.value)}
                       className="w-full bg-background border border-border rounded-md px-3 py-2 text-foreground focus:outline-none focus:border-primary text-sm"
                     >
-                      <option value="">🏢 Almoxarifado Central (Sem obra específica)</option>
+                      <option value="">Selecione a obra de destino...</option>
                       {sites.map(s => (
                         <option key={s.id} value={s.id}>
                           🏗️ {s.name} {s.city ? `(${s.city})` : ''}
@@ -1341,7 +1268,7 @@ export function CatalogTab({
                     onChange={e => setStockSiteId(e.target.value)}
                     className="w-full bg-background border border-border rounded-md px-3 py-2 text-foreground text-sm"
                   >
-                    <option value="">🏢 Almoxarifado Central (Sem obra específica)</option>
+                    <option value="">Selecione a obra de destino...</option>
                     {sites.map(s => (
                       <option key={s.id} value={s.id}>
                         🏗️ {s.name} {s.city ? `(${s.city})` : ''}
@@ -1557,11 +1484,28 @@ export function CatalogTab({
 
             <div className="space-y-3">
               <div>
+                <label className="block text-xs font-medium text-muted mb-1">Obra de Origem do Descarte *</label>
+                <select
+                  aria-label="Obra de Origem do Descarte"
+                  value={discardSiteId}
+                  onChange={e => setDiscardSiteId(e.target.value)}
+                  className="w-full bg-background border border-border rounded-md px-3 py-2 text-foreground text-sm"
+                >
+                  <option value="">Selecione a obra...</option>
+                  {sites.map(s => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({siteInventoryMap.get(`${s.id}_${discardItem.id}`) || 0} {discardItem.unit || 'un'})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
                 <label className="block text-xs font-medium text-muted mb-1">Quantidade a Descartar *</label>
                 <input aria-label="Quantidade a Descartar" 
                   type="number" 
                   min="1" 
-                  max={discardItem.current_stock || 1}
+                  max={discardSiteId ? (siteInventoryMap.get(`${discardSiteId}_${discardItem.id}`) || 1) : (discardItem.current_stock || 1)}
                   required 
                   value={discardQty} 
                   onChange={e => setDiscardQty(e.target.value !== '' ? Number(e.target.value) : '')} 
@@ -1602,7 +1546,7 @@ export function CatalogTab({
               </button>
               <button 
                 onClick={handleConfirmDiscard} 
-                disabled={!discardQty || discardQty <= 0 || isSubmittingDiscard} 
+                disabled={!discardQty || discardQty <= 0 || !discardSiteId || isSubmittingDiscard} 
                 className="px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white font-medium rounded-md text-sm disabled:opacity-50 transition-colors"
               >
                 {isSubmittingDiscard ? 'Processando...' : 'Confirmar Descarte'}
@@ -1715,3 +1659,202 @@ export function CatalogTab({
     </div>
   );
 }
+
+interface CatalogTableRowProps {
+  cat: EpiCatalog;
+  selectedSiteId: string;
+  siteInventoryMap: Map<string, number>;
+  distributions: Array<{ siteName: string; quantity: number; siteId: string }>;
+  role: string | null;
+  canCreate: boolean;
+  canEdit: boolean;
+  canDiscard: boolean;
+  hasSites: boolean;
+  onOpenStock: () => void;
+  onOpenAdjust: () => void;
+  onOpenDiscard: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}
+
+const CatalogTableRow = React.memo(function CatalogTableRow({
+  cat,
+  selectedSiteId,
+  siteInventoryMap,
+  distributions,
+  role,
+  canCreate,
+  canEdit,
+  canDiscard,
+  hasSites,
+  onOpenStock,
+  onOpenAdjust,
+  onOpenDiscard,
+  onEdit,
+  onDelete,
+}: CatalogTableRowProps) {
+  const unitPrice = cat.unit_price || 0;
+  const generalStock = cat.current_stock || 0;
+  const itemType = cat.item_type || (cat.ca_number ? 'EPI' : 'MATERIAL');
+  const isMaterial = itemType === 'MATERIAL';
+  const isTool = itemType === 'FERRAMENTA';
+
+  const siteSpecificStock = selectedSiteId !== 'ALL'
+    ? (siteInventoryMap.get(`${selectedSiteId}_${cat.id}`) || 0)
+    : generalStock;
+
+  const displayStock = selectedSiteId !== 'ALL' ? siteSpecificStock : generalStock;
+  const displayTotalValue = unitPrice * displayStock;
+  const isUnderMinimum = stockLevel({ ...cat, current_stock: displayStock }) !== 'ok';
+
+  return (
+    <tr className="border-b border-border hover:bg-surface-hover/30 transition-colors">
+      <td className="p-4">
+        <div className="flex items-center gap-3">
+          {cat.image_url ? (
+            <img src={cat.image_url} alt={cat.name} className="w-10 h-10 rounded-md object-cover border border-border" />
+          ) : (
+            <div className="w-10 h-10 rounded-md bg-surface-hover border border-border flex items-center justify-center">
+              {isMaterial ? (
+                <Boxes className="w-5 h-5 text-amber-400" />
+              ) : isTool ? (
+                <Wrench className="w-5 h-5 text-purple-400" />
+              ) : (
+                <HardHat className="w-5 h-5 text-muted" />
+              )}
+            </div>
+          )}
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="font-bold text-foreground">{cat.name}</span>
+              {isMaterial ? (
+                <span className="px-1.5 py-0.2 rounded text-[10px] font-bold uppercase tracking-wider bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                  Material
+                </span>
+              ) : isTool ? (
+                <span className="px-1.5 py-0.2 rounded text-[10px] font-bold uppercase tracking-wider bg-purple-500/10 text-purple-400 border border-purple-500/20">
+                  Ferramenta
+                </span>
+              ) : (
+                <span className="px-1.5 py-0.2 rounded text-[10px] font-bold uppercase tracking-wider bg-blue-500/10 text-blue-400 border border-blue-500/20">
+                  EPI
+                </span>
+              )}
+            </div>
+            <div className="text-xs text-muted">
+              {cat.brand || 'Sem marca'} {cat.model ? `• ${cat.model}` : ''}
+              {cat.code && <span className="ml-2 font-mono text-[11px] bg-background px-1.5 py-0.5 rounded border border-border">{cat.code}</span>}
+            </div>
+            {selectedSiteId === 'ALL' && distributions.length > 0 && (
+              <div className="flex flex-wrap gap-1 mt-1">
+                {distributions.slice(0, 3).map(dist => (
+                  <span key={dist.siteId} className="text-[11px] bg-primary/10 text-primary font-medium px-1.5 py-0.2 rounded border border-primary/20">
+                    {dist.siteName}: <strong>{dist.quantity} {cat.unit || 'un'}</strong>
+                  </span>
+                ))}
+                {distributions.length > 3 && (
+                  <span className="text-[11px] text-muted">+{distributions.length - 3} obras</span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </td>
+      <td className="p-4 text-foreground text-xs">{cat.category}</td>
+      <td className="p-4">
+        {isMaterial || isTool ? (
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium bg-surface-hover text-muted border border-border">
+            <span>{isTool ? 'Ferramenta (Sem CA)' : 'Material (Sem CA)'}</span>
+          </div>
+        ) : (
+          <>
+            <div className="font-medium text-foreground">CA: {cat.ca_number || 'S/N'}</div>
+            <div className="mt-1">
+              <ValidityBadge date={cat.ca_validity} />
+            </div>
+          </>
+        )}
+      </td>
+      <td className="p-4 text-right font-mono font-medium text-foreground">
+        R$ {unitPrice.toFixed(2)}
+      </td>
+      <td className="p-4 text-center">
+        <div className="flex flex-col items-center">
+          <span className={`font-bold text-base font-mono ${isUnderMinimum ? 'text-red-500' : 'text-emerald-500'}`}>
+            {displayStock} {cat.unit || 'un'}
+          </span>
+          {selectedSiteId !== 'ALL' ? (
+            <span className="text-[11px] text-muted font-mono">
+              Empresa: {generalStock} {cat.unit || 'un'}
+            </span>
+          ) : (
+            cat.minimum_stock !== null && cat.minimum_stock !== undefined && (
+              <span className="text-[11px] text-muted font-mono">Mín: {cat.minimum_stock} {cat.unit || 'un'}</span>
+            )
+          )}
+        </div>
+      </td>
+      <td className="p-4 text-right font-mono font-bold text-primary">
+        R$ {displayTotalValue.toFixed(2)}
+      </td>
+      <td className="p-4">
+        <div className="flex justify-end gap-1.5 items-center">
+          {(canCreate || canEdit) && (
+            <button
+              aria-label="Registrar entrada de estoque"
+              onClick={onOpenStock}
+              className="p-1.5 text-emerald-500 hover:bg-emerald-500/10 rounded-md transition-colors"
+              title="Adicionar Entrada / Compra para este item"
+            >
+              <ArrowDownCircle className="w-4 h-4" />
+            </button>
+          )}
+
+          {canEdit && hasSites && (
+            <button
+              aria-label="Ajustar saldo na obra"
+              onClick={onOpenAdjust}
+              className="p-1.5 text-blue-500 hover:bg-blue-500/10 rounded-md transition-colors"
+              title="Ajustar saldo deste item na Obra"
+            >
+              <Building2 className="w-4 h-4" />
+            </button>
+          )}
+
+          {canDiscard && (
+            <button
+              aria-label="Registrar descarte"
+              onClick={onOpenDiscard}
+              className="p-1.5 text-amber-500 hover:bg-amber-500/10 rounded-md transition-colors"
+              title="Registrar Descarte"
+            >
+              <AlertTriangle className="w-4 h-4" />
+            </button>
+          )}
+
+          {canEdit && (
+            <button
+              aria-label="Editar cadastro"
+              onClick={onEdit}
+              className="p-1.5 text-muted hover:text-foreground hover:bg-surface-hover rounded-md transition-colors"
+              title="Editar Cadastro e Saldo"
+            >
+              <Edit2 className="w-4 h-4" />
+            </button>
+          )}
+
+          {role && ['ADMIN', 'SAFETY_ENGINEER'].includes(role) && (
+            <button
+              aria-label="Excluir item do catálogo"
+              onClick={onDelete}
+              className="p-1.5 text-muted hover:text-red-500 hover:bg-red-500/10 rounded-md transition-colors"
+              title="Excluir Item"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      </td>
+    </tr>
+  );
+});

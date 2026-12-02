@@ -3,6 +3,7 @@ import { Modal } from '../components/ui/Modal';
 import { Download, Search, Clock, Eye, X, ChevronLeft, ChevronRight, ShieldCheck, Activity } from 'lucide-react';
 import { auditService, AuditLogItem } from '../services/auditService';
 import { TableRowsSkeleton, Skeleton } from '../components/ui/Skeleton';
+import { useDebounce } from '../hooks/useDebounce';
 
 export function Audit() {
   const [logs, setLogs] = useState<AuditLogItem[]>([]);
@@ -10,6 +11,7 @@ export function Audit() {
 
   // Filters
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebounce(searchTerm, 250);
   const [selectedType, setSelectedType] = useState('');
   const [selectedUser, setSelectedUser] = useState('');
   const [selectedDate, setSelectedDate] = useState('');
@@ -41,9 +43,9 @@ export function Audit() {
 
   const filteredLogs = useMemo(() => {
     return logs.filter(l => {
-      const q = searchTerm.toLowerCase();
+      const q = debouncedSearchTerm.toLowerCase();
       const matchSearch = 
-        !searchTerm ||
+        !debouncedSearchTerm ||
         l.description.toLowerCase().includes(q) ||
         l.userName.toLowerCase().includes(q) ||
         l.module.toLowerCase().includes(q) ||
@@ -60,7 +62,7 @@ export function Audit() {
 
       return matchSearch && matchType && matchUser && matchDate;
     });
-  }, [logs, searchTerm, selectedType, selectedUser, selectedDate]);
+  }, [logs, debouncedSearchTerm, selectedType, selectedUser, selectedDate]);
 
   const totalPages = Math.ceil(filteredLogs.length / itemsPerPage);
   const paginatedLogs = filteredLogs.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);

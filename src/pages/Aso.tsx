@@ -10,6 +10,8 @@ import { ValidityBadge } from '../components/ui/ValidityBadge';
 import { StatusFilter } from '../components/ui/StatusFilter';
 import { useSituacaoParam } from '../hooks/useSituacaoParam';
 import { activeWorkerIds, classifyValidity, latestBy } from '../lib/compliance';
+import { parseDateLocal, formatDateBr } from '../lib/dateUtils';
+import { format } from 'date-fns';
 
 const SITUACOES = ['todos', 'vencidos', 'vencendo', 'sem-aso'] as const;
 type Situacao = typeof SITUACOES[number];
@@ -53,9 +55,10 @@ export function Aso() {
   // Cálculo reativo da data de vencimento
   const computedValidUntil = React.useMemo(() => {
     if (!issuedAt) return '';
-    const d = new Date(issuedAt);
+    const d = parseDateLocal(issuedAt);
+    if (!d) return '';
     d.setFullYear(d.getFullYear() + validityYears);
-    return d.toISOString().slice(0, 10);
+    return format(d, 'yyyy-MM-dd');
   }, [issuedAt, validityYears]);
 
   const selectedWorker = workers.find(w => w.id === selectedWorkerId);
@@ -204,11 +207,11 @@ export function Aso() {
                     </span>
                   </td>
                   <td className="p-4 text-xs text-muted font-mono">
-                    {new Date(a.issued_at).toLocaleDateString()}
+                    {formatDateBr(a.issued_at)}
                   </td>
                   <td className="p-4">
                     <div className="font-mono text-xs text-foreground mb-1">
-                      {new Date(a.valid_until).toLocaleDateString()} ({a.validity_years} ano{a.validity_years > 1 ? 's' : ''})
+                      {formatDateBr(a.valid_until)} ({a.validity_years} ano{a.validity_years > 1 ? 's' : ''})
                     </div>
                     <ValidityBadge date={a.valid_until} />
                   </td>
@@ -240,7 +243,7 @@ export function Aso() {
                       <VoidRecordButton
                         table="worker_asos"
                         id={a.id}
-                        description={`ASO ${a.type} de ${a.worker?.full_name ?? 'colaborador'} (${new Date(a.issued_at).toLocaleDateString()})`}
+                        description={`ASO ${a.type} de ${a.worker?.full_name ?? 'colaborador'} (${formatDateBr(a.issued_at)})`}
                         onVoided={loadData}
                       />
                     </div>
@@ -392,7 +395,7 @@ export function Aso() {
               <div className="p-3 bg-primary/10 border border-primary/20 rounded-md flex justify-between items-center text-xs">
                 <span className="font-semibold text-foreground">Data de Vencimento Calculada:</span>
                 <span className="font-mono font-bold text-primary text-sm">
-                  {computedValidUntil ? new Date(computedValidUntil).toLocaleDateString() : '-'}
+                  {formatDateBr(computedValidUntil)}
                 </span>
               </div>
 

@@ -80,11 +80,22 @@ export function useEpiAssets() {
     }
   };
 
-  const returnEpi = async (epiId: string) => {
+  const returnEpi = async (
+    epiId: string,
+    condition: 'GOOD' | 'DAMAGED' | 'DISCARDED' | 'LOST' = 'GOOD',
+    signatureUrl?: string | null,
+    notes?: string | null
+  ) => {
     setError(null);
     try {
+      if (!signatureUrl) {
+        throw new Error('Assinatura de devolução obrigatória pela NR-6.');
+      }
       const { data, error } = await supabase.rpc('return_epi', {
-        p_assignment_id: epiId, p_condition: 'GOOD'
+        p_assignment_id: epiId,
+        p_condition: condition,
+        p_return_signature_url: signatureUrl,
+        p_return_notes: notes || null
       });
 
       if (error) throw error;
@@ -93,7 +104,7 @@ export function useEpiAssets() {
       await queryClient.invalidateQueries({ queryKey: ['epi-assets'] });
     } catch (err: unknown) {
       console.error('Erro ao devolver EPI:', err);
-      throw new Error('Falha ao registrar a devolução do equipamento.');
+      throw new Error(err instanceof Error ? err.message : 'Falha ao registrar a devolução do equipamento.');
     }
   };
 

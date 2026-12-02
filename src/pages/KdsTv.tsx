@@ -6,6 +6,7 @@ import { supabase } from '../lib/supabase';
 import { cn } from '../lib/utils';
 import { useOfflineQueue } from '../hooks/useOfflineQueue';
 import { KDS_TV_CALL_EVENT, KDS_TV_CHANNEL, formatElapsed, playKdsChime, publicName, slaLevel } from '../lib/kdsTv';
+import { LiveClock, useSecondsTick } from '../components/features/almoxarifado/LiveClock';
 import type { AlmoxarifadoOrderItem, AlmoxarifadoOrderStatus } from '../types';
 
 interface TvOrder {
@@ -27,7 +28,7 @@ const SAFETY_RELOAD_MS = 30_000;
 const SLA_COLOR = { ok: 'text-emerald-400', warning: 'text-amber-400', late: 'text-red-400' } as const;
 
 const itemsSummary = (items: AlmoxarifadoOrderItem[]) =>
-  items.map(i => `${i.quantity}× ${i.name}${i.size ? ` (${i.size})` : ''}`).join(' · ');
+  (Array.isArray(items) ? items : []).map(i => `${i.quantity}× ${i.name}${i.size ? ` (${i.size})` : ''}`).join(' · ');
 
 const clock = (ms: number) => new Date(ms).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 
@@ -41,7 +42,6 @@ export function KdsTv() {
   const [loaded, setLoaded] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [siteName, setSiteName] = useState<string | null>(null);
-  const [now, setNow] = useState(() => Date.now());
   const [callingId, setCallingId] = useState<string | null>(null);
   const [activated, setActivated] = useState(false);
 
@@ -67,13 +67,8 @@ export function KdsTv() {
   }, [loadOrders]);
 
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
     if (!siteId) { setSiteName(null); return; }
-    supabase.from('construction_sites').select('name').eq('id', siteId).maybeSingle()
+    supabase.from('construction_sites').select('name').eq('id', siteId).is('deleted_at', null).maybeSingle()
       .then(({ data }) => setSiteName(data?.name ?? null));
   }, [siteId]);
 
@@ -116,7 +111,7 @@ export function KdsTv() {
     .filter(o => o.status === 'PREPARING' || o.status === 'READY')
     .sort((a, b) => a.requested_at.localeCompare(b.requested_at));
   const delivered = orders
-    .filter(o => o.status === 'DELIVERED' && o.delivered_at && now - new Date(o.delivered_at).getTime() < DELIVERED_WINDOW_MS)
+    .filter(o => o.status === 'DELIVERED' && o.delivered_at && Date.now() - new Date(o.delivered_at).getTime() < DELIVERED_WINDOW_MS)
     .sort((a, b) => (b.delivered_at as string).localeCompare(a.delivered_at as string));
   const calling = orders.find(o => o.id === callingId) ?? null;
   const stale = !isOnline || loadFailed;
@@ -138,7 +133,7 @@ export function KdsTv() {
               <WifiOff className="w-[1.2em] h-[1.2em]" aria-hidden="true" /> Sem conexão · fila pode estar desatualizada
             </span>
           )}
-          <time className="text-[clamp(2.25rem,5vh,4.5rem)] font-bold tabular-nums leading-none">{clock(now)}</time>
+          <LiveClock timeClassName="text-[clamp(2.25rem,5vh,4.5rem)] font-bold tabular-nums leading-none" />
         </div>
       </header>
 
@@ -166,28 +161,9 @@ export function KdsTv() {
 
       <main className="grid grid-cols-2 gap-[2vw] flex-1 min-h-0">
         <Column title="Em separação" count={queue.length} empty={loaded ? 'Fila livre. Novos pedidos aparecem aqui.' : 'Carregando fila…'}>
-          {queue.slice(0, MAX_PER_COLUMN).map(order => {
-            const elapsed = (now - new Date(order.requested_at).getTime()) / 1000;
-            const level = slaLevel(elapsed);
-            return (
-              <li
-                key={order.id}
-                className={cn(
-                  'rounded-[1.5vh] bg-surface px-[1.6vw] py-[1.6vh] flex items-center gap-[1.6vw]',
-                  order.id === callingId ? 'ring-4 ring-primary' : level === 'late' && 'ring-2 ring-red-500/60'
-                )}
-              >
-                <span className="text-[clamp(2.5rem,6.5vh,5.5rem)] font-black tabular-nums leading-none shrink-0">#{order.order_number}</span>
-                <div className="min-w-0 flex-1">
-                  <p className="text-[clamp(1.5rem,3.6vh,3rem)] font-semibold leading-tight truncate">{publicName(order.worker?.full_name)}</p>
-                  <p className="text-[clamp(1rem,2.2vh,1.75rem)] text-muted truncate">{itemsSummary(order.items)}</p>
-                </div>
-                <span className={cn('text-[clamp(1.5rem,3.6vh,3rem)] font-bold tabular-nums shrink-0', SLA_COLOR[level])}>
-                  {formatElapsed(elapsed)}
-                </span>
-              </li>
-            );
-          })}
+          {queue.slice(0, MAX_PER_COLUMN).map(order => (
+            <KdsTvQueueRow key={order.id} order={order} isCalling={order.id === callingId} />
+          ))}
           {queue.length > MAX_PER_COLUMN && (
             <li className="text-center text-muted font-semibold text-[clamp(1.25rem,2.6vh,2.25rem)]">+{queue.length - MAX_PER_COLUMN} na fila</li>
           )}
@@ -235,3 +211,26 @@ function Column({ title, count, empty, children }: { title: string; count: numbe
     </section>
   );
 }
+
+const KdsTvQueueRow = React.memo(function KdsTvQueueRow({ order, isCalling }: { order: TvOrder; isCalling: boolean }) {
+  const now = useSecondsTick();
+  const elapsed = (now - new Date(order.requested_at).getTime()) / 1000;
+  const level = slaLevel(elapsed);
+  return (
+    <li
+      className={cn(
+        'rounded-[1.5vh] bg-surface px-[1.6vw] py-[1.6vh] flex items-center gap-[1.6vw]',
+        isCalling ? 'ring-4 ring-primary' : level === 'late' && 'ring-2 ring-red-500/60'
+      )}
+    >
+      <span className="text-[clamp(2.5rem,6.5vh,5.5rem)] font-black tabular-nums leading-none shrink-0">#{order.order_number}</span>
+      <div className="min-w-0 flex-1">
+        <p className="text-[clamp(1.5rem,3.6vh,3rem)] font-semibold leading-tight truncate">{publicName(order.worker?.full_name)}</p>
+        <p className="text-[clamp(1rem,2.2vh,1.75rem)] text-muted truncate">{itemsSummary(order.items)}</p>
+      </div>
+      <span className={cn('text-[clamp(1.5rem,3.6vh,3rem)] font-bold tabular-nums shrink-0', SLA_COLOR[level])}>
+        {formatElapsed(elapsed)}
+      </span>
+    </li>
+  );
+});

@@ -4,9 +4,10 @@ import { PenTool } from 'lucide-react';
 
 interface SignaturePadProps {
   onClear: () => void;
+  onStroke?: () => void;
 }
 
-export const SignaturePad = forwardRef<SignatureCanvas, SignaturePadProps>(({ onClear }, ref) => {
+export const SignaturePad = forwardRef<SignatureCanvas, SignaturePadProps>(({ onClear, onStroke }, ref) => {
   return (
     <div className="border border-border rounded-lg bg-background overflow-hidden relative">
       <div className="p-3 border-b border-border flex justify-between items-center bg-surface-hover">
@@ -19,6 +20,7 @@ export const SignaturePad = forwardRef<SignatureCanvas, SignaturePadProps>(({ on
       
       <SignatureCanvas 
         ref={ref} 
+        onEnd={onStroke}
         canvasProps={{
           className: 'w-full h-48 cursor-crosshair touch-none',
         }}

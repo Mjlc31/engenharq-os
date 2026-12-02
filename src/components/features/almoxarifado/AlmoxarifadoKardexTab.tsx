@@ -10,6 +10,7 @@ import * as XLSX from 'xlsx';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { cn } from '../../../lib/utils';
+import { useDebounce } from '../../../hooks/useDebounce';
 
 interface KardexTransaction {
   id: string;
@@ -39,6 +40,7 @@ export function AlmoxarifadoKardexTab({
   const [transactions, setTransactions] = useState<KardexTransaction[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebounce(searchTerm, 250);
   const [typeFilter, setTypeFilter] = useState<string>('ALL');
 
   // Load Transactions
@@ -98,8 +100,8 @@ export function AlmoxarifadoKardexTab({
       }
 
       // Search Filter
-      if (searchTerm.trim()) {
-        const term = searchTerm.toLowerCase();
+      if (debouncedSearchTerm.trim()) {
+        const term = debouncedSearchTerm.toLowerCase();
         const matchesEpi = t.catalog?.name.toLowerCase().includes(term);
         const matchesCa = t.catalog?.ca_number?.toLowerCase().includes(term);
         const matchesWorker = t.worker?.full_name.toLowerCase().includes(term);
@@ -112,7 +114,7 @@ export function AlmoxarifadoKardexTab({
 
       return true;
     });
-  }, [transactions, typeFilter, searchTerm]);
+  }, [transactions, typeFilter, debouncedSearchTerm]);
 
   // Summary Metrics
   const metrics = useMemo(() => {

@@ -162,7 +162,6 @@ export function Sites() {
     setSiteStatus(site.status || 'ACTIVE');
     setSiteImage(site.image_url || '');
     setIsAddingSite(true);
-    setIsAddingSite(true);
   };
 
   const handleSaveSite = async () => {
@@ -217,11 +216,15 @@ export function Sites() {
     }
   };
 
-  const filteredSites = sites.filter(s => 
-    s.name.toLowerCase().includes(search.toLowerCase()) || 
-    (s.code && s.code.toLowerCase().includes(search.toLowerCase())) ||
-    (s.city && s.city.toLowerCase().includes(search.toLowerCase()))
-  );
+  const filteredSites = sites.filter(s => {
+    const matchesSearch = !search.trim() ||
+      s.name.toLowerCase().includes(search.toLowerCase()) || 
+      (s.code && s.code.toLowerCase().includes(search.toLowerCase())) ||
+      (s.city && s.city.toLowerCase().includes(search.toLowerCase()));
+    const matchesStatus = !statusFilter || s.status === statusFilter;
+    const matchesCity = !cityFilter || s.city === cityFilter;
+    return matchesSearch && matchesStatus && matchesCity;
+  });
   
   const totalPages = Math.ceil(filteredSites.length / itemsPerPage);
   const paginatedSites = filteredSites.slice((currentPage - 1) * itemsPerPage, currentPage * itemsPerPage);
@@ -340,7 +343,7 @@ export function Sites() {
     <div className="flex-1 flex flex-col gap-4">
       <div className="relative max-w-md w-full">
         <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted" />
-        <input aria-label="Buscar por código ou nome" type="text" placeholder="Buscar por código ou nome..." value={search} onChange={e => setSearch(e.target.value)} className="w-full pl-9 pr-3 py-2 bg-surface border border-border rounded-lg text-sm focus:outline-none focus:border-primary text-foreground" />
+        <input aria-label="Buscar por código ou nome" type="text" placeholder="Buscar por código ou nome..." value={search} onChange={e => { setSearch(e.target.value); setCurrentPage(1); }} className="w-full pl-9 pr-3 py-2 bg-surface border border-border rounded-lg text-sm focus:outline-none focus:border-primary text-foreground" />
       </div>
       <div className="flex flex-wrap items-center gap-3">
         <div className="flex items-center gap-2 text-sm text-muted font-medium bg-background px-3 py-1.5 rounded-full border border-border">
@@ -348,7 +351,7 @@ export function Sites() {
         </div>
         <select aria-label="Filtrar por status"
           value={statusFilter}
-          onChange={e => setStatusFilter(e.target.value)}
+          onChange={e => { setStatusFilter(e.target.value); setCurrentPage(1); }}
           className="bg-background border border-border rounded-lg px-3 py-1.5 text-sm text-foreground focus:outline-none focus:border-primary appearance-none cursor-pointer min-w-[150px]"
         >
           <option value="">Status: Todos</option>
@@ -357,7 +360,7 @@ export function Sites() {
         </select>
         <select aria-label="Filtrar por cidade"
           value={cityFilter}
-          onChange={e => setCityFilter(e.target.value)}
+          onChange={e => { setCityFilter(e.target.value); setCurrentPage(1); }}
           className="bg-background border border-border rounded-lg px-3 py-1.5 text-sm text-foreground focus:outline-none focus:border-primary appearance-none cursor-pointer min-w-[150px]"
         >
           <option value="">Cidade: Todas</option>
@@ -414,6 +417,32 @@ export function Sites() {
               </tbody>
             </table>
           </div>
+
+          {totalPages > 1 && (
+            <div className="flex items-center justify-between pt-2">
+              <span className="text-xs text-muted">
+                Página {currentPage} de {totalPages} ({filteredSites.length} obra(s))
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={currentPage === 1}
+                  onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                  className="px-3 py-1.5 bg-surface border border-border rounded-md text-xs disabled:opacity-50 hover:bg-surface-hover"
+                >
+                  Anterior
+                </button>
+                <button
+                  type="button"
+                  disabled={currentPage === totalPages}
+                  onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                  className="px-3 py-1.5 bg-surface border border-border rounded-md text-xs disabled:opacity-50 hover:bg-surface-hover"
+                >
+                  Próxima
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

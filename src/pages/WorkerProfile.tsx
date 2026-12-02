@@ -2,7 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { Modal } from '../components/ui/Modal';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import { uploadSignature } from '../lib/storage';
+import { uploadSignature, uploadImage } from '../lib/storage';
+import { SignedImage } from '../components/ui/SignedMedia';
+import { parseDateLocal, formatDateBr, formatDateTimeBr, ymdToLocalNoonIso } from '../lib/dateUtils';
 import { VoidRecordButton } from '../components/ui/VoidRecordButton';
 import { Worker, WorkerRole, ConstructionSite, EpiAssignment, DisciplinaryType, AsoType } from '../types';
 import { useToast } from '../components/ui/Toast';
@@ -82,9 +84,9 @@ export function WorkerProfile() {
       if (!id) return;
 
       const [workerRes, rolesRes, sitesRes, epiRes, discRes, trainingsRes, asosRes, catalogRes] = await Promise.all([
-        supabase.from('workers').select('*, site:construction_sites(*)').eq('id', id).single(),
+        supabase.from('workers').select('*, site:construction_sites(*)').eq('id', id).is('deleted_at', null).single(),
         supabase.from('worker_roles_history').select('*').eq('worker_id', id).order('start_date', { ascending: false }),
-        supabase.from('construction_sites').select('*').order('name'),
+        supabase.from('construction_sites').select('*').is('deleted_at', null).order('name'),
         supabase.from('epi_assignments').select('*, catalog:epi_catalog!catalog_id(*)').eq('worker_id', id).is('deleted_at', null).order('assigned_at', { ascending: false }),
         disciplinaryService.fetchRecords(id).catch(() => []),
         sstService.fetchWorkerTrainings(id).catch(() => []),
@@ -116,7 +118,9 @@ export function WorkerProfile() {
   const getValidityStatus = (validUntil?: string) => {
     if (!validUntil) return { label: 'Sem Data', color: 'bg-zinc-500/10 text-zinc-400 border border-zinc-500/20' };
     const today = new Date();
-    const expiry = new Date(validUntil);
+    today.setHours(12, 0, 0, 0);
+    const expiry = parseDateLocal(validUntil);
+    if (!expiry) return { label: 'Sem Data', color: 'bg-zinc-500/10 text-zinc-400 border border-zinc-500/20' };
     const diffDays = Math.ceil((expiry.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
     
     if (diffDays < 0) {
@@ -136,16 +140,16 @@ export function WorkerProfile() {
       const selectedCat = trainingCatalog.find(c => c.id === trainingCatalogId);
       const validityMonths = selectedCat?.default_validity_months || 12;
       
-      const compDate = new Date(trainingCompletedAt);
+      const compDate = parseDateLocal(trainingCompletedAt) || new Date();
       const validUntilDate = new Date(compDate);
       validUntilDate.setMonth(validUntilDate.getMonth() + validityMonths);
-      const validUntil = validUntilDate.toISOString().split('T')[0];
+      const validUntil = format(validUntilDate, 'yyyy-MM-dd');
 
       await sstService.recordWorkerTraining({
         worker_id: worker.id,
         training_id: trainingCatalogId,
         instructor_name: trainingInstructor,
-        completed_at: new Date(trainingCompletedAt).toISOString(),
+        completed_at: ymdToLocalNoonIso(trainingCompletedAt),
         valid_until: validUntil,
         notes: trainingNotes || undefined
       });
@@ -425,7 +429,7 @@ export function WorkerProfile() {
           
           {worker.reference_photo_url && (
             <div className="w-16 h-16 rounded-full overflow-hidden border-2 border-border bg-surface-hover shrink-0">
-              <img src={worker.reference_photo_url} alt={worker.full_name} className="w-full h-full object-cover" />
+              <SignedImage src={worker.reference_photo_url} defaultBucket="worker-photos" alt={worker.full_name} className="w-full h-full object-cover" />
             </div>
           )}
 
@@ -735,12 +739,13 @@ export function WorkerProfile() {
                     onChange={async (ev) => {
                       const file = ev.target.files?.[0];
                       if (!file) return;
-                      const reader = new FileReader();
-                      reader.onload = (e) => {
-                        const dataUrl = e.target?.result as string;
-                        handleChange('reference_photo_url', dataUrl);
-                      };
-                      reader.readAsDataURL(file);
+                      try {
+                        const url = await uploadImage(file, 'worker-photos');
+                        handleChange('reference_photo_url', url);
+                        toast({ type: 'success', title: 'Foto enviada', message: 'Salve o cadastro para confirmar a alteração.' });
+                      } catch (err: any) {
+                        toast({ type: 'error', title: 'Erro no upload', message: err.message || 'Falha ao enviar foto de referência.' });
+                      }
                       ev.target.value = '';
                     }}
                   />
@@ -871,7 +876,7 @@ export function WorkerProfile() {
                 Vincular EPI
               </button>
               <button 
-                onClick={() => generateEpiRecordPdf(worker, epiAssignments)}
+                onClick={() => generateEpiRecordPdf(worker, epiAssignments.filter(a => a.catalog?.item_type !== 'MATERIAL'))}
                 className="bg-zinc-800 hover:bg-zinc-700 text-primary font-medium py-2 px-4 rounded-md transition-colors flex items-center gap-2 border border-primary/20 text-sm"
               >
                 <Download className="w-4 h-4" />
@@ -881,7 +886,7 @@ export function WorkerProfile() {
           </div>
 
           <div className="bg-surface border border-border rounded-xl overflow-x-auto">
-            {epiAssignments.length === 0 ? (
+            {epiAssignments.filter(a => a.catalog?.item_type !== 'MATERIAL').length === 0 ? (
               <div className="p-12 text-center text-muted">
                 Este trabalhador ainda não possui EPIs designados.
               </div>
@@ -897,14 +902,14 @@ export function WorkerProfile() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
-                  {epiAssignments.map(assignment => (
+                  {epiAssignments.filter(a => a.catalog?.item_type !== 'MATERIAL').map(assignment => (
                     <tr key={assignment.id} className="hover:bg-surface-hover/30 transition-colors">
                       <td className="px-6 py-4">
                         <div className="font-medium text-foreground">{assignment.catalog?.name || 'EPI Desconhecido'}</div>
                         <div className="text-xs text-muted">CA: {assignment.catalog?.ca_number} • Cód: {assignment.catalog?.code}</div>
                       </td>
                       <td className="px-6 py-4">
-                        {new Date(assignment.assigned_at).toLocaleDateString()}
+                        {formatDateBr(assignment.assigned_at)}
                       </td>
                       <td className="px-6 py-4">
                         {assignment.returned_at ? (
@@ -992,7 +997,7 @@ export function WorkerProfile() {
                             {isOrientacao ? 'Orientação' : isVerbal ? 'Advertência Verbal' : isEscrita ? 'Advertência Escrita' : 'Personalizado'}
                           </span>
                           <span className="text-xs text-muted">
-                            {record.applied_at ? format(new Date(record.applied_at), 'dd/MM/yyyy HH:mm') : '-'}
+                            {formatDateTimeBr(record.applied_at)}
                           </span>
                         </div>
                         <h4 className="text-sm font-bold text-foreground">{record.title}</h4>
@@ -1008,7 +1013,7 @@ export function WorkerProfile() {
                             type: record.type,
                             title: record.title,
                             content_html: record.content_html,
-                            applied_by_name: 'Engenharia de Segurança',
+                            applied_by_name: record.applied_by || 'Engenharia de Segurança',
                             site_name: worker.site?.name
                           }, 'download')}
                           className="bg-surface hover:bg-surface-hover text-primary border border-primary/30 text-xs font-semibold py-1.5 px-3 rounded-md transition-colors flex items-center gap-1.5 cursor-pointer"
@@ -1081,8 +1086,8 @@ export function WorkerProfile() {
                         <h4 className="text-sm font-bold text-foreground">{trainingTitle}</h4>
                         <div className="text-xs text-muted flex flex-wrap items-center gap-4">
                           <span><strong>Instrutor:</strong> {t.instructor_name || 'Não informado'}</span>
-                          <span><strong>Realizado em:</strong> {t.completed_at ? format(new Date(t.completed_at), 'dd/MM/yyyy') : '-'}</span>
-                          <span><strong>Válido até:</strong> {t.valid_until ? format(new Date(t.valid_until), 'dd/MM/yyyy') : '-'}</span>
+                          <span><strong>Realizado em:</strong> {formatDateBr(t.completed_at)}</span>
+                          <span><strong>Válido até:</strong> {formatDateBr(t.valid_until)}</span>
                         </div>
                         {t.notes && <p className="text-xs text-zinc-400 italic mt-1">Obs: {t.notes}</p>}
                       </div>
@@ -1143,8 +1148,8 @@ export function WorkerProfile() {
                           Médico Emitente: {a.doctor_name || 'Médico do Trabalho / Coordenador'}
                         </h4>
                         <div className="text-xs text-muted flex flex-wrap items-center gap-4">
-                          <span><strong>Emissão:</strong> {a.issued_at ? format(new Date(a.issued_at), 'dd/MM/yyyy') : '-'}</span>
-                          <span><strong>Vencimento:</strong> {a.valid_until ? format(new Date(a.valid_until), 'dd/MM/yyyy') : '-'}</span>
+                          <span><strong>Emissão:</strong> {formatDateBr(a.issued_at)}</span>
+                          <span><strong>Vencimento:</strong> {formatDateBr(a.valid_until)}</span>
                         </div>
 
                         {/* Aptidões específicas */}

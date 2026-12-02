@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useEpiAssets } from '../hooks/useEpiAssets';
 import { useToast } from '../components/ui/Toast';
 import { Package, Users, FileText, CheckCircle, ArrowRightLeft, AlertTriangle } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { uploadSignature } from '../lib/storage';
+import { uploadSignature, uploadImage } from '../lib/storage';
+import { ymdToLocalNoonIso } from '../lib/dateUtils';
+import { siteStockMap } from '../lib/compliance';
 import { SignaturePadModal } from '../components/ui/SignaturePadModal';
 import { ReturnForm } from '../components/features/operations/ReturnForm';
 import { ReplacementForm } from '../components/features/operations/ReplacementForm';
@@ -13,14 +15,14 @@ import { Eye, Edit, Trash2, Camera, Download } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 
 export function Operations() {
-  const { epis, catalogs, workers, loading } = useEpiAssets();
+  const { epis, catalogs, workers, siteInventories, loading } = useEpiAssets();
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [activeTab, setActiveTab] = useState('entregas');
   const [isSignatureModalOpen, setIsSignatureModalOpen] = useState(false);
   const [pendingReplacement, setPendingReplacement] = useState<{workerId: string, oldEpiId: string, newEpiId: string} | null>(null);
   const [pendingReturn, setPendingReturn] = useState<{workerId: string, assignmentId: string} | null>(null);
-  const [pendingLoss, setPendingLoss] = useState<{workerId: string, assignmentId: string, reason: string, catalogName?: string, catalogId?: string} | null>(null);
+  const [pendingLoss, setPendingLoss] = useState<{workerId: string, assignmentId: string, reason: string, observations?: string, catalogName?: string, catalogId?: string} | null>(null);
 
   // Form states
   const [selectedWorkerId, setSelectedWorkerId] = useState('');
@@ -52,31 +54,32 @@ export function Operations() {
   };
 
 
-  const uploadPhoto = async (photoFile?: File) => {
+  const uploadPhoto = async (photoFile?: File): Promise<string | null> => {
     if (!photoFile) return null;
-    try {
-      const fileExt = photoFile.name.split('.').pop();
-      const fileName = `${Math.random()}.${fileExt}`;
-      const filePath = `deliveries/${fileName}`;
-      const { error } = await supabase.storage.from('epi-evidence').upload(filePath, photoFile);
-      if (error) throw error;
-      const { data } = supabase.storage.from('epi-evidence').getPublicUrl(filePath);
-      return data.publicUrl;
-    } catch(err) {
-      console.error(err);
-      return null;
-    }
+    return await uploadImage(photoFile, 'epi-evidence');
   };
 
+  const selectedWorker = workers.find(w => w.id === selectedWorkerId);
+  const workerSiteId = selectedWorker?.current_site_id || null;
+  const workerSiteStock = useMemo(() => {
+    if (!workerSiteId) return {} as Record<string, number>;
+    return siteStockMap(siteInventories || [], workerSiteId);
+  }, [siteInventories, workerSiteId]);
+
   const selectedCatalog = catalogs.find(c => c.id === selectedCatalogId);
-  const availableStock = selectedCatalog ? selectedCatalog.current_stock : 0;
+  const availableStock = selectedCatalogId && workerSiteId ? (workerSiteStock[selectedCatalogId] ?? 0) : 0;
 
   const handleEntrega = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedWorkerId || !selectedCatalogId || quantity < 1) return;
 
+    if (!workerSiteId) {
+      toast({ type: 'error', title: 'Obra não vinculada', message: 'Este colaborador não possui obra vinculada para baixa de estoque.' });
+      return;
+    }
+
     if (quantity > availableStock) {
-      toast({ type: 'error', title: 'Estoque Insuficiente', message: `Você solicitou ${quantity}, mas há apenas ${availableStock} disponíveis.` });
+      toast({ type: 'error', title: 'Estoque Insuficiente', message: `Você solicitou ${quantity}, mas há apenas ${availableStock} disponíveis na obra do colaborador.` });
       return;
     }
     
@@ -91,13 +94,14 @@ export function Operations() {
       const signatureUrl = await uploadSignature(signatureDataUrl);
       
       const catalog = catalogs.find(c => c.id === selectedCatalogId);
-      if (!catalog) throw new Error("EPI não encontrado.");
-      if (catalog.current_stock < quantity) throw new Error("Estoque insuficiente.");
+      if (!catalog) throw new Error("Item não encontrado.");
+      if (!workerSiteId) throw new Error("Colaborador sem obra vinculada.");
+      if ((workerSiteStock[selectedCatalogId] ?? 0) < quantity) throw new Error("Estoque insuficiente na obra do colaborador.");
 
       const assignmentsToInsert = Array(quantity).fill(null).map(() => ({
         worker_id: selectedWorkerId,
         catalog_id: selectedCatalogId,
-        assigned_at: new Date(deliveryDate).toISOString(),
+        assigned_at: ymdToLocalNoonIso(deliveryDate),
         unit_price_at_delivery: Number(catalog.unit_price ?? 0),
         condition_on_delivery: 'GOOD' as const,
         digital_signature_url: signatureUrl,
@@ -108,7 +112,7 @@ export function Operations() {
       const { error: insertError } = await supabase.from('epi_assignments').insert(assignmentsToInsert);
       if (insertError) throw insertError;
 
-      toast({ type: 'success', title: 'Sucesso', message: `${quantity} EPI(s) entregues, assinados e registrados na ficha.` });
+      toast({ type: 'success', title: 'Sucesso', message: `${quantity} item(ns) entregues, assinados e registrados na ficha.` });
       setSelectedWorkerId('');
       setSelectedCatalogId('');
       setQuantity(1);
@@ -123,20 +127,19 @@ export function Operations() {
   };
 
 
-  const processReturn = async (signatureDataUrl: string, photoFile?: File) => {
+  const processReturn = async (signatureDataUrl: string, _photoFile?: File) => {
     if (!pendingReturn) return;
     setSubmitting(true);
     try {
-      const photoUrl = await uploadPhoto(photoFile);
       const signatureUrl = await uploadSignature(signatureDataUrl);
 
-      // Devolução em bom estado: o banco credita a obra de origem da entrega e grava o Kardex
-      const { error } = await supabase.from('epi_assignments').update({
-        returned_at: new Date().toISOString(),
-        condition_on_return: 'GOOD',
-        return_signature_url: signatureUrl,
-        audit_selfie_url: photoUrl
-      }).eq('id', pendingReturn.assignmentId);
+      // Devolução atômica via RPC: valida permissão, exige assinatura, credita obra de origem e grava Kardex
+      const { error } = await supabase.rpc('return_epi', {
+        p_assignment_id: pendingReturn.assignmentId,
+        p_condition: 'GOOD',
+        p_return_signature_url: signatureUrl,
+        p_return_notes: null
+      });
       if (error) throw error;
 
       toast({ type: 'success', title: 'Sucesso', message: 'Devolução registrada com sucesso.' });
@@ -156,24 +159,15 @@ export function Operations() {
     try {
       const photoUrl = await uploadPhoto(photoFile);
       const signatureUrl = await uploadSignature(signatureDataUrl);
-      
-      const { error } = await supabase.from('epi_assignments').update({
-        returned_at: new Date().toISOString(),
-        condition_on_return: 'LOST',
-        return_signature_url: signatureUrl,
-        audit_selfie_url: photoUrl
-      }).eq('id', pendingLoss.assignmentId);
-      if (error) throw error;
 
-      const { error: discErr } = await supabase.from('disciplinary_records').insert({
-        worker_id: pendingLoss.workerId,
-        type: 'ORIENTACAO_SEGURANCA',
-        title: `Termo de Extravio / Perda de EPI - ${pendingLoss.catalogName || 'Equipamento'}`,
-        content_html: `<p>O colaborador declarou o extravio/perda do equipamento <strong>${pendingLoss.catalogName || 'EPI'}</strong> sob sua responsabilidade, ficando orientado sobre os procedimentos de guarda e reposição de EPIs.</p>`,
-        applied_at: new Date().toISOString(),
-        pdf_url: photoUrl || signatureUrl
+      const { error } = await supabase.rpc('register_epi_loss_atomic', {
+        p_assignment_id: pendingLoss.assignmentId,
+        p_reason: pendingLoss.reason,
+        p_observations: pendingLoss.observations || null,
+        p_signature_url: signatureUrl,
+        p_selfie_url: photoUrl || null
       });
-      if (discErr) console.warn('Aviso ao registrar medida disciplinar de extravio:', discErr);
+      if (error) throw error;
       
       toast({ type: 'success', title: 'Sucesso', message: 'Extravio registrado com assinatura e documentado em Medidas Disciplinares.' });
       setPendingLoss(null);
@@ -193,30 +187,16 @@ export function Operations() {
       const photoUrl = await uploadPhoto(photoFile);
       const signatureUrl = await uploadSignature(signatureDataUrl);
 
-      const catalog = catalogs.find(c => c.id === pendingReplacement.newEpiId);
-      if (!catalog) throw new Error("Novo EPI não encontrado no catálogo.");
-
-      // 1. Entrega o novo primeiro: se faltar saldo na obra, o banco recusa e o antigo continua com o colaborador
-      const { error: assignError } = await supabase.from('epi_assignments').insert({
-        worker_id: pendingReplacement.workerId,
-        catalog_id: pendingReplacement.newEpiId,
-        assigned_at: new Date().toISOString(),
-        unit_price_at_delivery: Number(catalog.unit_price ?? 0),
-        condition_on_delivery: 'GOOD' as const,
-        digital_signature_url: signatureUrl,
-        audit_selfie_url: photoUrl
+      const { error } = await supabase.rpc('replace_epi_atomic', {
+        p_worker_id: pendingReplacement.workerId,
+        p_old_assignment_id: pendingReplacement.oldEpiId,
+        p_new_catalog_id: pendingReplacement.newEpiId,
+        p_signature_url: signatureUrl,
+        p_selfie_url: photoUrl || null
       });
-      if (assignError) throw assignError;
+      if (error) throw error;
 
-      // 2. Devolve o antigo como avariado (não volta ao estoque)
-      const { error: returnError } = await supabase.from('epi_assignments').update({
-        returned_at: new Date().toISOString(),
-        condition_on_return: 'DAMAGED',
-        return_signature_url: signatureUrl,
-      }).eq('id', pendingReplacement.oldEpiId);
-      if (returnError) throw returnError;
-
-      toast({ type: 'success', title: 'Sucesso', message: 'Substituição concluída e assinada com sucesso.' });
+      toast({ type: 'success', title: 'Sucesso', message: 'Substituição atômica concluída e assinada com sucesso.' });
       setPendingReplacement(null);
       invalidateAllRelatedQueries();
     } catch (err: any) {
@@ -273,8 +253,19 @@ export function Operations() {
                   <label className="text-sm font-medium text-muted">EPI (Modelo)</label>
                   <select aria-label="EPI (Modelo)" required value={selectedCatalogId} onChange={e => setSelectedCatalogId(e.target.value)} className="w-full px-4 py-2 bg-background border border-border rounded-md">
                     <option value="">Selecione o EPI</option>
-                    {catalogs.map(c => <option key={c.id} value={c.id}>{c.name} (CA: {c.ca_number || 'N/A'})</option>)}
+                    {catalogs.filter(c => c.status !== 'INACTIVE').map(c => {
+                      const siteQty = workerSiteId ? (workerSiteStock[c.id] ?? 0) : (c.current_stock ?? 0);
+                      const disabledOption = Boolean(workerSiteId && siteQty <= 0);
+                      return (
+                        <option key={c.id} value={c.id} disabled={disabledOption}>
+                          {c.name} (CA: {c.ca_number || 'N/A'}) — {siteQty} {c.unit || 'un'}
+                        </option>
+                      );
+                    })}
                   </select>
+                  {selectedWorkerId && !workerSiteId && (
+                    <p className="text-xs text-amber-500">Atenção: colaborador sem obra vinculada.</p>
+                  )}
                 </div>
               </div>
 
@@ -294,9 +285,9 @@ export function Operations() {
                   />
                 </div>
                 <div className="space-y-2">
-                  <label className="text-sm font-medium text-muted">Estoque Disponível</label>
+                  <label className="text-sm font-medium text-muted">Estoque Disponível na Obra</label>
                   <div className="w-full px-4 py-2 bg-surface-hover border border-border rounded-md text-foreground font-medium flex items-center gap-2">
-                    {selectedCatalogId ? (availableStock > 0 ? <span className="text-emerald-500">{availableStock} un.</span> : <span className="text-red-500">Sem Estoque</span>) : '-'}
+                    {!selectedWorkerId ? '-' : !workerSiteId ? <span className="text-amber-500 text-xs">Sem Obra</span> : selectedCatalogId ? (availableStock > 0 ? <span className="text-emerald-500">{availableStock} {selectedCatalog?.unit || 'un.'}</span> : <span className="text-red-500">Sem Estoque</span>) : '-'}
                   </div>
                 </div>
               </div>
@@ -307,7 +298,7 @@ export function Operations() {
               </div>
 
               <div className="flex justify-end pt-4">
-                <button type="submit" disabled={submitting || !selectedCatalogId || availableStock < quantity} className="px-6 py-2 bg-primary-dark text-background font-medium rounded-md hover:bg-primary-darker disabled:opacity-50">
+                <button type="submit" disabled={submitting || !selectedWorkerId || !workerSiteId || !selectedCatalogId || availableStock < quantity} className="px-6 py-2 bg-primary-dark text-background font-medium rounded-md hover:bg-primary-darker disabled:opacity-50">
                   {submitting ? 'Registrando...' : 'Confirmar Entrega'}
                 </button>
               </div>
@@ -316,7 +307,7 @@ export function Operations() {
         )}
 
         {activeTab === 'devolucoes' && <ReturnForm workers={workers} setIsSignatureModalOpen={setIsSignatureModalOpen} setPendingReturn={setPendingReturn} />}
-        {activeTab === 'substituicoes' && <ReplacementForm workers={workers} catalogs={catalogs} epis={epis} setIsSignatureModalOpen={setIsSignatureModalOpen} setPendingReplacement={setPendingReplacement} />}
+        {activeTab === 'substituicoes' && <ReplacementForm workers={workers} catalogs={catalogs} epis={epis} siteInventories={siteInventories} setIsSignatureModalOpen={setIsSignatureModalOpen} setPendingReplacement={setPendingReplacement} />}
         {activeTab === 'extravios' && <LossForm workers={workers} setIsSignatureModalOpen={setIsSignatureModalOpen} setPendingLoss={setPendingLoss} />}
 
         {activeTab === 'estoque' && (

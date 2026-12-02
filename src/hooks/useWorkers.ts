@@ -151,19 +151,22 @@ export function useWorkers() {
               throw new Error(`CPF inválido em ${invalidCpfs.length} linha(s): ${invalidCpfs.slice(0, 5).join(', ')}. Corrija a planilha e importe novamente.`);
             }
             // Mesmo formato do WorkerForm (com máscara) para a deduplicação por CPF funcionar
+            const unmaskedArray = newWorkers.map((w) => w.cpf.replace(/\D/g, ''));
             newWorkers.forEach((w) => { w.cpf = applyCpfMask(w.cpf); });
 
             const cpfsArray = newWorkers.map((w) => w.cpf);
+            const allCpfVariants = Array.from(new Set([...cpfsArray, ...unmaskedArray]));
 
             const { data: existingWorkers, error: checkError } = await supabase
               .from('workers')
               .select('cpf')
-              .in('cpf', cpfsArray);
+              .is('deleted_at', null)
+              .in('cpf', allCpfVariants);
 
             if (checkError) throw checkError;
 
-            const existingCpfs = existingWorkers?.map((w) => w.cpf) || [];
-            const filteredWorkers = newWorkers.filter((w) => !existingCpfs.includes(w.cpf));
+            const existingDigitSet = new Set((existingWorkers || []).map((w) => (w.cpf || '').replace(/\D/g, '')));
+            const filteredWorkers = newWorkers.filter((w) => !existingDigitSet.has(w.cpf.replace(/\D/g, '')));
 
             if (filteredWorkers.length === 0) {
               throw new Error('Todos os colaboradores desta planilha já estão cadastrados (CPFs duplicados).');

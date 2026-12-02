@@ -2,8 +2,48 @@ import { PDFDocument, rgb } from 'pdf-lib';
 import { format } from 'date-fns';
 import { supabase } from './supabase';
 import { imageFormat } from './utils';
+import { resolveSignedUrl } from './storage';
+import { parseDateLocal, formatDateBr } from './dateUtils';
 import jsPDF from 'jspdf';
 import { Worker, EpiAssignment } from '../types';
+
+interface PdfSystemSettings {
+  companyName: string;
+  logoUrl: string | null;
+  declarationText: string;
+  termsText: string;
+  legalBaseText: string;
+}
+
+const DEFAULT_PDF_SETTINGS: PdfSystemSettings = {
+  companyName: 'EngenharQ OS',
+  logoUrl: null,
+  declarationText:
+    'Declaro ter recebido da empresa os EPIs acima descritos, novos e em perfeitas condições de uso, comprometendo-me a utilizá-los estritamente para a finalidade a que se destinam no desempenho de minhas funções, mantendo-os higienizados e sob minha guarda. Estou ciente de que o não uso dos mesmos constitui ato faltoso passível de punição disciplinar conforme o Artigo 158 da CLT e item 6.6.2 da NR-06. Em caso de extravio ou dano doloso, autorizo o devido ressarcimento conforme legislação vigente.',
+  termsText: '3. TERMO DE RESPONSABILIDADE E COMPROMISSO (NR-06)',
+  legalBaseText:
+    'Declaro que retirei sob minha responsabilidade os Equipamentos de Proteção Individual listados acima. Comprometo-me a zelar pela sua guarda e conservação, comunicando imediatamente qualquer alteração que os torne impróprios para uso. Em caso de extravio, perda culposa, dano por negligência ou não devolução dos mesmos ao término do contrato de trabalho, autorizo expressamente a empresa a descontar em minha folha de pagamento ou rescisão contratual o valor total acima apurado, com fundamento no Artigo 462, § 1º da CLT e Item 6.6.1 da Norma Regulamentadora NR-06 do Ministério do Trabalho e Emprego.',
+};
+
+async function fetchPdfSystemSettings(): Promise<PdfSystemSettings> {
+  try {
+    const { data } = await supabase
+      .from('system_settings')
+      .select('company_name, logo_url, epi_declaration_text, epi_terms_text, epi_legal_base_text')
+      .limit(1)
+      .maybeSingle();
+    if (!data) return DEFAULT_PDF_SETTINGS;
+    return {
+      companyName: (data.company_name || DEFAULT_PDF_SETTINGS.companyName).trim(),
+      logoUrl: data.logo_url || null,
+      declarationText: (data.epi_declaration_text || DEFAULT_PDF_SETTINGS.declarationText).trim(),
+      termsText: (data.epi_terms_text || DEFAULT_PDF_SETTINGS.termsText).trim(),
+      legalBaseText: (data.epi_legal_base_text || DEFAULT_PDF_SETTINGS.legalBaseText).trim(),
+    };
+  } catch {
+    return DEFAULT_PDF_SETTINGS;
+  }
+}
 
 export const generateEpiReceiptPDF = async (
   arg1: any,
@@ -13,6 +53,7 @@ export const generateEpiReceiptPDF = async (
   arg5?: string
 ): Promise<Blob> => {
   const doc = new jsPDF();
+  const settings = await fetchPdfSystemSettings();
   
   // Detect call signature:
   let worker: any = {};
@@ -40,7 +81,7 @@ export const generateEpiReceiptPDF = async (
   doc.text('COMPROVANTE DE ENTREGA DE EPI', 105, 16, { align: 'center' });
   doc.setFontSize(9);
   doc.setFont('helvetica', 'normal');
-  doc.text('ENGENHARQ OS • SISTEMA DE GESTÃO DE SEGURANÇA DO TRABALHO (NR-06)', 105, 23, { align: 'center' });
+  doc.text(`${settings.companyName.toUpperCase()} • SISTEMA DE GESTÃO DE SEGURANÇA DO TRABALHO (NR-06)`, 105, 23, { align: 'center' });
 
   // Worker Info Box
   doc.setTextColor(30, 41, 59);
@@ -108,12 +149,12 @@ export const generateEpiReceiptPDF = async (
   curY = Math.max(curY + 4, 150);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
-  doc.text('3. TERMO DE RESPONSABILIDADE E COMPROMISSO (NR-06)', 15, curY);
+  doc.text(settings.termsText || '3. TERMO DE RESPONSABILIDADE E COMPROMISSO (NR-06)', 15, curY);
 
   curY += 6;
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
-  const legalText = `Declaro ter recebido da empresa os EPIs acima descritos, novos e em perfeitas condições de uso, comprometendo-me a utilizá-los estritamente para a finalidade a que se destinam no desempenho de minhas funções, mantendo-os higienizados e sob minha guarda. Estou ciente de que o não uso dos mesmos constitui ato faltoso passível de punição disciplinar conforme o Artigo 158 da CLT e item 6.6.2 da NR-06. Em caso de extravio ou dano doloso, autorizo o devido ressarcimento conforme legislação vigente.`;
+  const legalText = settings.declarationText;
   
   const splitLegal = doc.splitTextToSize(legalText, 180);
   doc.text(splitLegal, 15, curY);
@@ -145,7 +186,7 @@ export const generateEpiReceiptPDF = async (
   // Footer
   doc.setFontSize(7);
   doc.setTextColor(148, 163, 184);
-  doc.text(`Documento gerado eletronicamente em ${new Date().toISOString()} • EngenharQ OS v2.5`, 105, 290, { align: 'center' });
+  doc.text(`Documento gerado eletronicamente em ${format(new Date(), 'dd/MM/yyyy HH:mm:ss')} • ${settings.companyName}`, 105, 290, { align: 'center' });
 
   return doc.output('blob');
 };
@@ -180,7 +221,8 @@ async function safeEmbedImage(pdfDoc: PDFDocument, urlOrData: string): Promise<a
       if (!base64Data) return null;
       bytes = base64ToUint8Array(base64Data);
     } else {
-      const response = await fetch(urlOrData);
+      const resolvedUrl = (await resolveSignedUrl(urlOrData, 3600)) || urlOrData;
+      const response = await fetch(resolvedUrl);
       if (!response.ok) return null;
       bytes = new Uint8Array(await response.arrayBuffer());
     }
@@ -289,7 +331,7 @@ export const generateEpiRecordPdf = async (
           height: HEADER.admCoverH, 
           color: rgb(1, 1, 1) 
         });
-        page.drawText(format(new Date(worker.admission_date), 'dd/MM/yyyy'), { 
+        page.drawText(formatDateBr(worker.admission_date, ''), { 
           x: HEADER.admX, 
           y: HEADER.admY, 
           size: 8.5 
@@ -339,7 +381,8 @@ export const generateEpiRecordPdf = async (
             height: 18, 
             color: rgb(1, 1, 1) 
           });
-          page.drawText(format(new Date(assignment.assigned_at), 'dd/MM/yy'), { 
+          const assignedDate = parseDateLocal(assignment.assigned_at);
+          page.drawText(assignedDate ? format(assignedDate, 'dd/MM/yy') : '-', { 
             x: COL.dataEntTextX, 
             y: baselineY, 
             size: 7.5 
@@ -372,7 +415,8 @@ export const generateEpiRecordPdf = async (
             height: 18, 
             color: rgb(1, 1, 1) 
           });
-          page.drawText(format(new Date(assignment.returned_at), 'dd/MM/yy'), { 
+          const returnedDate = parseDateLocal(assignment.returned_at);
+          page.drawText(returnedDate ? format(returnedDate, 'dd/MM/yy') : '-', { 
             x: COL.dataDevTextX, 
             y: baselineY, 
             size: 7.5 
@@ -429,6 +473,7 @@ export const generateSelectiveLostChargePdf = async (
   siteName?: string,
   mode: 'download' | 'preview' = 'download'
 ): Promise<Blob> => {
+  const settings = await fetchPdfSystemSettings();
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -447,7 +492,7 @@ export const generateSelectiveLostChargePdf = async (
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13);
-  doc.text('ENGENHARQ OS • GESTÃO DE SEGURANÇA E EPIS', margin + 6, 20);
+  doc.text(`${settings.companyName.toUpperCase()} • GESTÃO DE SEGURANÇA E EPIS`, margin + 6, 20);
   
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
@@ -497,7 +542,7 @@ export const generateSelectiveLostChargePdf = async (
   doc.setFont('helvetica', 'normal');
   doc.text('Admissão:', col2X, y + 24);
   doc.setFont('helvetica', 'bold');
-  doc.text(worker.admission_date ? format(new Date(worker.admission_date), 'dd/MM/yyyy') : 'N/A', col2X + 26, y + 24);
+  doc.text(formatDateBr(worker.admission_date, 'N/A'), col2X + 26, y + 24);
 
   // Table Header
   y = 68;
@@ -542,7 +587,7 @@ export const generateSelectiveLostChargePdf = async (
     const catalog = assignment.catalog || {};
     const name = catalog.name || 'EPI Não especificado';
     const ca = catalog.ca_number || '-';
-    const dateEnt = assignment.assigned_at ? format(new Date(assignment.assigned_at), 'dd/MM/yyyy') : '-';
+    const dateEnt = formatDateBr(assignment.assigned_at, '-');
     const status = assignment.returned_at ? 'Devolvido' : 'Em Posse / Cobrado';
     const qty = Number(assignment.quantity || 1);
     const unitVal = Number(assignment.unit_price_at_delivery ?? catalog.unit_price ?? 0);
@@ -595,7 +640,7 @@ export const generateSelectiveLostChargePdf = async (
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(6.5);
   doc.setTextColor(113, 63, 18);
-  const legalText = `Declaro que retirei sob minha responsabilidade os Equipamentos de Proteção Individual listados acima. Comprometo-me a zelar pela sua guarda e conservação, comunicando imediatamente qualquer alteração que os torne impróprios para uso. Em caso de extravio, perda culposa, dano por negligência ou não devolução dos mesmos ao término do contrato de trabalho, autorizo expressamente a empresa a descontar em minha folha de pagamento ou rescisão contratual o valor total acima apurado (R$ ${totalAmount.toFixed(2)}), com fundamento no Artigo 462, § 1º da CLT e Item 6.6.1 da Norma Regulamentadora NR-06 do Ministério do Trabalho e Emprego.`;
+  const legalText = `${settings.legalBaseText} (Valor total apurado: R$ ${totalAmount.toFixed(2)})`;
   
   const splitLegal = doc.splitTextToSize(legalText, contentWidth - 8);
   doc.text(splitLegal, margin + 4, y + 9.5);
@@ -626,7 +671,7 @@ export const generateSelectiveLostChargePdf = async (
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
-  doc.text('ENGENHARQ OS / SEGURANÇA DO TRABALHO', sigRightX + (sigWidth / 2), y + 16, { align: 'center' });
+  doc.text(`${settings.companyName.toUpperCase()} / SEGURANÇA DO TRABALHO`, sigRightX + (sigWidth / 2), y + 16, { align: 'center' });
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(6.5);
   doc.text('Responsável Técnico / Almoxarifado', sigRightX + (sigWidth / 2), y + 19.5, { align: 'center' });
@@ -635,7 +680,7 @@ export const generateSelectiveLostChargePdf = async (
   // Document Footer
   doc.setTextColor(148, 163, 184);
   doc.setFontSize(6);
-  doc.text(`EngenharQ OS v2.4 • Documento emitido em ${format(new Date(), 'dd/MM/yyyy HH:mm:ss')} • Autenticidade verificável via SGEPI`, pageWidth / 2, pageHeight - 8, { align: 'center' });
+  doc.text(`${settings.companyName} • Documento emitido em ${format(new Date(), 'dd/MM/yyyy HH:mm:ss')} • Autenticidade verificável via SGEPI`, pageWidth / 2, pageHeight - 8, { align: 'center' });
 
   const blob = doc.output('blob');
   if (mode === 'preview') {
@@ -667,6 +712,7 @@ export const generateDisciplinaryPdf = async (
   },
   mode: 'download' | 'preview' = 'download'
 ): Promise<Blob> => {
+  const settings = await fetchPdfSystemSettings();
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -691,7 +737,7 @@ export const generateDisciplinaryPdf = async (
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
-  doc.text('ENGENHARQ CONSTRUÇÃO & ENGENHARIA', margin + 6, 20);
+  doc.text(settings.companyName.toUpperCase(), margin + 6, 20);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
@@ -797,7 +843,7 @@ export const generateDisciplinaryPdf = async (
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
-  doc.text(String(record.applied_by_name || 'ENGENHARQ OS / LIDERANÇA'), rightX + (sigWidth / 2), y + 16, { align: 'center' });
+  doc.text(String(record.applied_by_name || `${settings.companyName.toUpperCase()} / LIDERANÇA`), rightX + (sigWidth / 2), y + 16, { align: 'center' });
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(6.5);
   doc.text('Empregador / Técnico de Segurança', rightX + (sigWidth / 2), y + 20, { align: 'center' });
@@ -839,6 +885,7 @@ export const generateManagementReportPdf = async (
   data: any[],
   mode: 'download' | 'preview' = 'download'
 ): Promise<Blob> => {
+  const settings = await fetchPdfSystemSettings();
   const isLandscape = columns.length > 5;
   const doc = new jsPDF({
     orientation: isLandscape ? 'landscape' : 'portrait',
@@ -858,7 +905,7 @@ export const generateManagementReportPdf = async (
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(12);
-  doc.text('ENGENHARQ CONSTRUÇÃO & ENGENHARIA', margin + 6, 20);
+  doc.text(settings.companyName.toUpperCase(), margin + 6, 20);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
@@ -952,7 +999,7 @@ export const generateManagementReportPdf = async (
     doc.setPage(i);
     doc.setFontSize(6);
     doc.setTextColor(148, 163, 184);
-    doc.text(`EngenharQ OS • ${reportTitle} • Página ${i} de ${totalPages}`, pageWidth / 2, pageHeight - 6, { align: 'center' });
+    doc.text(`${settings.companyName} • ${reportTitle} • Página ${i} de ${totalPages}`, pageWidth / 2, pageHeight - 6, { align: 'center' });
   }
 
   const blob = doc.output('blob');

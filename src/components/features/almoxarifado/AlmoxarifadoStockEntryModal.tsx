@@ -125,7 +125,7 @@ export function AlmoxarifadoStockEntryModal({
               onChange={e => setSelectedSiteId(e.target.value)}
               className="w-full bg-background border border-border rounded-xl px-3 py-2 text-foreground text-xs focus:outline-none focus:border-primary"
             >
-              <option value="">🏢 Almoxarifado Central (Sem obra específica)</option>
+              <option value="">Selecione a obra de destino...</option>
               {sites.map(s => (
                 <option key={s.id} value={s.id}>🏗️ {s.name} {s.city ? `(${s.city})` : ''}</option>
               ))}

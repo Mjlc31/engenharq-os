@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Modal } from '../components/ui/Modal';
 import { useAuth } from '../components/AuthProvider';
 import { Settings as SettingsIcon, User as UserIcon, Shield, Key, Plus, Check, X, ShieldCheck, Edit3, Users, Search, Trash2, Briefcase, AlertTriangle, Eye, EyeOff } from 'lucide-react';
-import { rbacService, DEFAULT_PERMISSIONS, ADMIN_PERMISSIONS, ALMOXARIFADO_PERMISSIONS, ROLE_LABELS } from '../services/rbacService';
+import { rbacService, DEFAULT_PERMISSIONS, ADMIN_PERMISSIONS, ALMOXARIFADO_PERMISSIONS, ROLE_LABELS, getManageableRoles } from '../services/rbacService';
 import { User, UserPermissions, UserRole } from '../types';
 import { useToast } from '../components/ui/Toast';
 import { SystemSettingsForm } from '../components/features/settings/SystemSettingsForm';
@@ -27,19 +27,20 @@ const ROLE_OPTIONS: { value: UserRole; label: string }[] = [
   { value: 'VIEWER', label: 'Visualizador (Somente Leitura)' }
 ];
 
-// Espelha public.can_manage_role no banco: ADMIN e perfil EPI gerenciam todos os usuários
-const MANAGEABLE_ROLES: Partial<Record<UserRole, UserRole[]>> = {
-  ADMIN: ROLE_OPTIONS.map(o => o.value),
-  SAFETY_ENGINEER: ROLE_OPTIONS.map(o => o.value)
-};
-
 // Mesma regra da RPC admin_create_user (o banco também recusa senha curta)
 const MIN_PASSWORD_LENGTH = 8;
+
+function generateProvisionalPassword(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%';
+  const arr = new Uint8Array(12);
+  crypto.getRandomValues(arr);
+  return Array.from(arr, (b) => chars[b % chars.length]).join('');
+}
 
 export function Settings() {
   const { session, role } = useAuth();
   const { toast } = useToast();
-  const manageableRoles = (role && MANAGEABLE_ROLES[role]) || [];
+  const manageableRoles = getManageableRoles(role);
   const canManage = (r: UserRole) => manageableRoles.includes(r);
   const roleOptions = ROLE_OPTIONS.filter(o => canManage(o.value));
   const presets = PRESET_FUNCTIONS.filter(p => canManage(p.defaultRole));
@@ -65,7 +66,7 @@ export function Settings() {
   const [newFullName, setNewFullName] = useState('');
   const [newRole, setNewRole] = useState<UserRole>('SITE_MANAGER');
   const [newCustomRole, setNewCustomRole] = useState('');
-  const [newPassword, setNewPassword] = useState('Engenharq@2026');
+  const [newPassword, setNewPassword] = useState(() => generateProvisionalPassword());
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [creatingUser, setCreatingUser] = useState(false);
 
@@ -186,7 +187,7 @@ export function Settings() {
       setNewFullName('');
       setNewCustomRole('');
       setNewRole('SITE_MANAGER');
-      setNewPassword('Engenharq@2026');
+      setNewPassword(generateProvisionalPassword());
       await loadUsers();
     } catch (err: any) {
       console.error('Erro ao criar usuário:', err);
@@ -263,8 +264,8 @@ export function Settings() {
             </span>
             <div className="mt-4 pt-4 border-t border-border text-xs text-muted text-left space-y-2">
               <div><strong className="text-foreground">Sessão:</strong> Ativa</div>
-              <div><strong className="text-foreground">Cidade / Base:</strong> Maceió, AL</div>
-              <div><strong className="text-foreground">SGEPI Versão:</strong> v2.7.0</div>
+              <div><strong className="text-foreground">Sistema:</strong> EngenharQ OS</div>
+              <div><strong className="text-foreground">Escopo:</strong> SST, EPIs & Almoxarifado</div>
             </div>
           </div>
 
@@ -529,9 +530,13 @@ export function Settings() {
                   onChange={e => {
                     const r = e.target.value as UserRole;
                     setTempRole(r);
-                    if (r === 'ALMOXARIFADO') {
-                      setTempPermissions(ALMOXARIFADO_PERMISSIONS);
-                    }
+                    setTempPermissions(
+                      r === 'ADMIN'
+                        ? ADMIN_PERMISSIONS
+                        : r === 'ALMOXARIFADO'
+                        ? ALMOXARIFADO_PERMISSIONS
+                        : DEFAULT_PERMISSIONS
+                    );
                   }}
                   className="w-full bg-background border border-border rounded px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary cursor-pointer"
                 >
@@ -836,7 +841,16 @@ export function Settings() {
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-semibold text-muted">Senha Provisória</label>
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-muted">Senha Provisória</label>
+                  <button
+                    type="button"
+                    onClick={() => setNewPassword(generateProvisionalPassword())}
+                    className="text-[11px] font-medium text-primary hover:underline cursor-pointer"
+                  >
+                    Gerar nova senha
+                  </button>
+                </div>
                 <div className="relative">
                   <input aria-label="Senha Provisória"
                     type={showNewPassword ? 'text' : 'password'}

@@ -7,12 +7,12 @@ const today = new Date(2026, 10, 6); // 06/11/2026
 const result = computeCompliance({
   today,
   catalogs: [
-    { name: 'Capacete', ca_validity: '2026-11-05', current_stock: 0, minimum_stock: 5 }, // CA vencido ontem, esgotado
-    { name: 'Luva', ca_validity: '2026-11-06', current_stock: 3, minimum_stock: 5 },     // vence hoje, abaixo do mínimo
-    { name: 'Bota', ca_validity: '2026-12-06', current_stock: 20, minimum_stock: 5 },    // vence em 30 dias
-    { name: 'Óculos', ca_validity: '2026-12-07', current_stock: 20, min_stock: 5 },      // 31 dias: ok
-    { name: 'Protetor', ca_validity: null, current_stock: 10 },                          // sem mínimo cadastrado: ok
-    { name: 'Respirador', ca_validity: null, current_stock: 2, min_stock: 4 },           // campo legado min_stock: abaixo
+    { name: 'Capacete', ca_number: '111', ca_validity: '2026-11-05', current_stock: 0, minimum_stock: 5 }, // CA vencido ontem, esgotado
+    { name: 'Luva', ca_number: '222', ca_validity: '2026-11-06', current_stock: 3, minimum_stock: 5 },     // vence hoje, abaixo do mínimo
+    { name: 'Bota', ca_number: '333', ca_validity: '2026-12-06', current_stock: 20, minimum_stock: 5 },    // vence em 30 dias
+    { name: 'Óculos', ca_number: '444', ca_validity: '2026-12-07', current_stock: 20, min_stock: 5 },      // 31 dias: ok
+    { name: 'Protetor', ca_number: '555', ca_validity: null, current_stock: 10 },                          // sem validade de CA (pendência missing), sem mínimo: estoque ok
+    { name: 'Respirador', item_type: 'MATERIAL', ca_validity: null, current_stock: 2, min_stock: 4 },      // MATERIAL sem CA exigido, abaixo do mínimo
   ],
   workers: [
     { id: 'a', status: 'ACTIVE' },
@@ -36,7 +36,7 @@ const result = computeCompliance({
   ],
 });
 
-assert.deepEqual(result.ca, { expired: 1, expiring: 2, names: ['Capacete', 'Luva', 'Bota'] });
+assert.deepEqual(result.ca, { expired: 1, expiring: 2, missing: 1, names: ['Capacete', 'Luva', 'Bota', 'Protetor'] });
 assert.deepEqual(result.aso, { expired: 0, expiring: 1, missing: 1 });
 assert.deepEqual(result.trainings, { expired: 1, expiring: 1 });
 assert.deepEqual(result.stock, { out: 1, low: 2, names: ['Capacete', 'Luva', 'Respirador'] });

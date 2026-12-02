@@ -11,6 +11,7 @@ import { Worker, EpiInventory } from '../types';
 import { MapContainer, TileLayer, Marker as LeafletMarker } from 'react-leaflet';
 import { useScanner } from '../hooks/useScanner';
 import { SignaturePad } from '../components/scanner/SignaturePad';
+import { parseDateLocal } from '../lib/dateUtils';
 import SignatureCanvas from 'react-signature-canvas';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -47,6 +48,7 @@ export function Scanner() {
   const webcamRef = useRef<Webcam>(null);
   const [capturedPhoto, setCapturedPhoto] = useState<string | null>(null);
   const [evidenceMode, setEvidenceMode] = useState<'photo' | 'signature'>('photo');
+  const [hasSignatureDrawn, setHasSignatureDrawn] = useState(false);
   const signaturePadRef = useRef<SignatureCanvas>(null);
   
   const [manualInputOpen, setManualInputOpen] = useState<'WORKER' | null>(null);
@@ -221,13 +223,15 @@ export function Scanner() {
       const evidenceExt = evidenceUrlToUpload.startsWith('data:image/jpeg') ? 'jpg' : 'png';
       
       // Upload files to storage (parallel)
-      const [photoUrl, ] = await Promise.all([
+      const [evidenceUrl, pdfUrl] = await Promise.all([
         uploadToStorage(evidenceUrlToUpload, 'epi-receipts', `evidences/${worker.id}_${timestamp}.${evidenceExt}`),
         uploadToStorage(pdfBlob, 'epi-receipts', `pdfs/${worker.id}_${timestamp}.pdf`, 'application/pdf')
       ]);
       
-      // confirmAssignment sem biometria
-      const success = await confirmAssignment(worker.id, epis, photoUrl, undefined, null);
+      // confirmAssignment separando assinatura vs foto de evidência e persistindo generated_pdf_url
+      const sigUrl = evidenceMode === 'signature' ? evidenceUrl : '';
+      const selfieUrl = evidenceMode === 'photo' ? evidenceUrl : undefined;
+      const success = await confirmAssignment(worker.id, epis, sigUrl, selfieUrl, null, pdfUrl || undefined);
       
       if (success) {
         if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
@@ -247,6 +251,7 @@ export function Scanner() {
     setEpis([]);
     setSiteStock({});
     setCapturedPhoto(null);
+    setHasSignatureDrawn(false);
     setError('');
     setStep('SCAN_WORKER');
   };
@@ -414,24 +419,31 @@ export function Scanner() {
             <div className="mt-4">
               <h3 className="text-xs font-bold uppercase tracking-widest text-muted mb-4">Disponíveis no Estoque</h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[350px] overflow-y-auto pr-2">
-                {catalog
+                {(() => {
+                  const todayStart = new Date();
+                  todayStart.setHours(0, 0, 0, 0);
+                  return catalog
                   .filter(item => 
-                    !epiSearch || 
+                    item.item_type !== 'MATERIAL' &&
+                    (!epiSearch || 
                     item.name.toLowerCase().includes(epiSearch.toLowerCase()) || 
-                    (item.ca_number && item.ca_number.includes(epiSearch))
+                    (item.ca_number && item.ca_number.includes(epiSearch)))
                   )
                   .map(item => {
                   const isAdded = epis.some(e => e.id === item.id);
                   const isOutOfStock = stockOf(item.id) <= 0;
+                  const caDate = item.ca_valid_until ? parseDateLocal(item.ca_valid_until) : null;
+                  const isCaExpired = Boolean(caDate && caDate < todayStart);
+                  const isDisabled = isAdded || isOutOfStock || isCaExpired;
                   return (
                     <button
                       key={item.id}
-                      disabled={isAdded || isOutOfStock}
+                      disabled={isDisabled}
                       onClick={() => {
                         setEpis(prev => [...prev, { ...item, quantity: 1 }]);
                         setEpiSearch('');
                       }}
-                      className={`text-left p-3 rounded-lg border ${isAdded ? 'border-primary bg-primary/10' : isOutOfStock ? 'border-border/50 bg-surface/50 opacity-50 cursor-not-allowed' : 'border-border bg-surface hover:border-primary/50 transition-colors'}`}
+                      className={`text-left p-3 rounded-lg border ${isAdded ? 'border-primary bg-primary/10' : isDisabled ? 'border-border/50 bg-surface/50 opacity-50 cursor-not-allowed' : 'border-border bg-surface hover:border-primary/50 transition-colors'}`}
                     >
                       <div className="flex justify-between items-start">
                         <p className="font-bold text-sm text-foreground line-clamp-1">{item.name}</p>
@@ -439,13 +451,14 @@ export function Scanner() {
                       </div>
                       <div className="flex justify-between items-center mt-2">
                         <span className="text-xs text-muted font-mono bg-background px-2 py-0.5 rounded">CA: {item.ca_number || 'N/A'}</span>
-                        <span className={`text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded ${isOutOfStock ? 'bg-red-500/10 text-red-500' : 'bg-emerald-500/10 text-emerald-500'}`}>
-                          {stockOf(item.id)} un
+                        <span className={`text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded ${(isOutOfStock || isCaExpired) ? 'bg-red-500/10 text-red-500' : 'bg-emerald-500/10 text-emerald-500'}`}>
+                          {isCaExpired ? 'CA Vencido' : `${stockOf(item.id)} ${item.unit || 'un'}`}
                         </span>
                       </div>
                     </button>
-                  )
-                })}
+                  );
+                });
+                })()}
               </div>
             </div>
 
@@ -570,13 +583,13 @@ export function Scanner() {
             
             <div className="flex gap-2 bg-surface p-1 rounded-lg border border-border">
               <button 
-                onClick={() => setEvidenceMode('photo')} 
+                onClick={() => { setEvidenceMode('photo'); setHasSignatureDrawn(false); }} 
                 className={`flex-1 py-2 text-xs font-bold uppercase tracking-wider rounded-md transition-colors flex items-center justify-center gap-2 ${evidenceMode === 'photo' ? 'bg-primary-dark text-white' : 'text-muted hover:text-foreground'}`}
               >
                 <Camera className="w-4 h-4" /> Tirar Foto
               </button>
               <button 
-                onClick={() => setEvidenceMode('signature')} 
+                onClick={() => { setEvidenceMode('signature'); setHasSignatureDrawn(false); }} 
                 className={`flex-1 py-2 text-xs font-bold uppercase tracking-wider rounded-md transition-colors flex items-center justify-center gap-2 ${evidenceMode === 'signature' ? 'bg-primary-dark text-white' : 'text-muted hover:text-foreground'}`}
               >
                 <PenTool className="w-4 h-4" /> Assinatura Digital
@@ -632,7 +645,14 @@ export function Scanner() {
             </div>
             </>
             ) : (
-              <SignaturePad ref={signaturePadRef} onClear={() => signaturePadRef.current?.clear()} />
+              <SignaturePad
+                ref={signaturePadRef}
+                onStroke={() => setHasSignatureDrawn(true)}
+                onClear={() => {
+                  signaturePadRef.current?.clear();
+                  setHasSignatureDrawn(false);
+                }}
+              />
             )}
             
             {evidenceMode === 'photo' && !capturedPhoto && (
@@ -648,7 +668,7 @@ export function Scanner() {
             
             <button
               onClick={handleConfirmPhoto}
-              disabled={loading || (evidenceMode === 'photo' && !capturedPhoto)}
+              disabled={loading || (evidenceMode === 'photo' && !capturedPhoto) || (evidenceMode === 'signature' && !hasSignatureDrawn)}
               className="w-full bg-primary-dark hover:bg-primary-darker text-background font-bold py-4 rounded-lg transition-colors text-lg flex justify-center items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed shadow-md hover:shadow-lg"
             >
               {loading ? 'Processando NR-6...' : 'Confirmar Entrega'}

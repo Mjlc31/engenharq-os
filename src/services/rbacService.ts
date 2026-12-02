@@ -35,6 +35,19 @@ export const MANAGEMENT_ROLES: UserRole[] = ['ADMIN', 'SAFETY_ENGINEER', 'SITE_M
 export const GOVERNANCE_ROLES: UserRole[] = ['ADMIN', 'SAFETY_ENGINEER'];
 export const ALL_ROLES: UserRole[] = [...MANAGEMENT_ROLES, 'ALMOXARIFADO'];
 
+export const ROLE_HIERARCHY: Record<UserRole, UserRole[]> = {
+  ADMIN: ['ALMOXARIFADO', 'SITE_MANAGER', 'SAFETY_ENGINEER', 'ADMIN', 'VIEWER'],
+  SAFETY_ENGINEER: ['ALMOXARIFADO', 'SITE_MANAGER', 'VIEWER'],
+  SITE_MANAGER: [],
+  ALMOXARIFADO: [],
+  VIEWER: []
+};
+
+export function getManageableRoles(actorRole: UserRole | null | undefined): UserRole[] {
+  if (!actorRole) return [];
+  return ROLE_HIERARCHY[actorRole] ?? [];
+}
+
 export const ROLE_LABELS: Record<UserRole, string> = {
   ADMIN: 'Administrador',
   SAFETY_ENGINEER: 'Engenheiro SST',
@@ -61,14 +74,14 @@ export const rbacService = {
     custom_role?: string | null,
     full_name?: string
   ) {
-    const updatePayload: any = { permissions, updated_at: new Date().toISOString() };
+    const updatePayload: Record<string, unknown> = { permissions, updated_at: new Date().toISOString() };
     if (role) updatePayload.role = role === 'VIEWER' ? 'SITE_MANAGER' : role;
     if (custom_role !== undefined) updatePayload.custom_role = custom_role;
     if (full_name) updatePayload.full_name = full_name;
 
     const { data, error } = await supabase
       .from('users')
-      .update(updatePayload)
+      .update(updatePayload as never)
       .eq('id', userId)
       .select()
       .single();
@@ -83,25 +96,34 @@ export const rbacService = {
     role: UserRole;
     custom_role?: string | null;
     permissions?: UserPermissions;
-    password?: string;
+    password: string;
   }) {
+    if (!payload.password || payload.password.trim().length < 8) {
+      throw new Error('A senha provisória precisa ter pelo menos 8 caracteres.');
+    }
+
     const userPermissions = payload.permissions || (
-      payload.role === 'ADMIN' || payload.role === 'SAFETY_ENGINEER'
+      payload.role === 'ADMIN'
         ? ADMIN_PERMISSIONS
-        : payload.role === 'ALMOXARIFADO'
-          ? ALMOXARIFADO_PERMISSIONS
-          : DEFAULT_PERMISSIONS
+        : payload.role === 'SAFETY_ENGINEER'
+          ? {
+              ...ADMIN_PERMISSIONS,
+              configuracoes: { gerenciar_usuarios: true }
+            }
+          : payload.role === 'ALMOXARIFADO'
+            ? ALMOXARIFADO_PERMISSIONS
+            : DEFAULT_PERMISSIONS
     );
     const dbRole = (payload.role === 'VIEWER' ? 'SITE_MANAGER' : payload.role);
 
     // Só via RPC: ela aplica a hierarquia (can_manage_role). Sem fallback de signUp, que burlava essa regra.
     const { data, error } = await supabase.rpc('admin_create_user', {
       new_email: payload.email.trim(),
-      new_password: payload.password || 'Engenharq@2026',
+      new_password: payload.password,
       new_full_name: payload.full_name.trim(),
-      new_role: dbRole as any,
-      new_custom_role: payload.custom_role ? payload.custom_role.trim() : null,
-      new_permissions: userPermissions
+      new_role: dbRole as Exclude<UserRole, 'VIEWER'>,
+      new_custom_role: payload.custom_role ? payload.custom_role.trim() : undefined,
+      new_permissions: userPermissions as never
     });
     if (error) throw error;
     if (data) return data as unknown as User;
@@ -117,8 +139,9 @@ export const rbacService = {
     return data;
   },
 
-  hasPermission(permissions: UserPermissions | undefined, moduleKey: string, actionKey: string = 'view'): boolean {
-    if (!permissions) return true; // Se não houver restrição explícita, permite visualização básica
+  // Fail-closed: sem objeto de permissões válido, nenhuma permissão é concedida.
+  hasPermission(permissions: UserPermissions | undefined | null, moduleKey: string, actionKey: string = 'view'): boolean {
+    if (!permissions) return false;
     const modulePerm = permissions[moduleKey];
     if (typeof modulePerm === 'boolean') return modulePerm;
     if (typeof modulePerm === 'object' && modulePerm !== null) {

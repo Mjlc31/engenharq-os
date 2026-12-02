@@ -14,12 +14,14 @@ export const inventoryService = {
 
   async discardStock(params: {
     catalogId: string;
+    siteId: string;
     quantity: number;
     reason: string;
     notes?: string;
   }) {
     const { data, error } = await supabase.rpc('discard_epi', {
       p_catalog_id: params.catalogId,
+      p_site_id: params.siteId,
       p_quantity: params.quantity,
       p_reason: params.reason,
       p_notes: params.notes || null

@@ -1,4 +1,9 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
+import SignatureCanvas from 'react-signature-canvas';
+import { SignaturePad } from '../../scanner/SignaturePad';
+import { SignedImage, SignedLink } from '../../ui/SignedMedia';
+import { uploadSignature } from '../../../lib/storage';
+import { usePermission } from '../../../hooks/usePermission';
 import { Modal } from '../../ui/Modal';
 import { 
   Search, 
@@ -78,6 +83,9 @@ export function EpiTrackingTab({ sites = [] }: EpiTrackingTabProps) {
   const [returnCondition, setReturnCondition] = useState<'GOOD' | 'DAMAGED' | 'DISCARDED'>('GOOD');
   const [returnNotes, setReturnNotes] = useState('');
   const [isSubmittingReturn, setIsSubmittingReturn] = useState(false);
+  const [hasReturnSig, setHasReturnSig] = useState(false);
+  const returnSigRef = useRef<SignatureCanvas>(null);
+  const canViewWorkers = usePermission('trabalhadores', 'view');
 
   // Fetch all assignments with worker and catalog details
   const { data: assignments = [], isLoading, refetch } = useQuery({
@@ -115,6 +123,8 @@ export function EpiTrackingTab({ sites = [] }: EpiTrackingTabProps) {
             id,
             name,
             category,
+            item_type,
+            unit,
             brand,
             model,
             ca_number,
@@ -128,8 +138,8 @@ export function EpiTrackingTab({ sites = [] }: EpiTrackingTabProps) {
         .order('assigned_at', { ascending: false });
 
       if (error) throw error;
-      // Cautela de colaborador excluído não conta como EPI em uso (mesma regra do Dashboard)
-      return ((data || []) as any[]).filter(a => !a.worker?.deleted_at);
+      // Cautela de colaborador excluído ou item MATERIAL (não-NR6) não entra no rastreamento de EPIs em uso
+      return ((data || []) as any[]).filter(a => !a.worker?.deleted_at && a.catalog?.item_type !== 'MATERIAL');
     }
   });
 
@@ -274,18 +284,21 @@ export function EpiTrackingTab({ sites = [] }: EpiTrackingTabProps) {
   // Confirm Return handler
   const handleConfirmReturn = async () => {
     if (!returnModalData) return;
+    if (!returnSigRef.current || returnSigRef.current.isEmpty() || !hasReturnSig) {
+      toast({ type: 'error', title: 'Assinatura Obrigatória', message: 'Colete a assinatura digital do colaborador para concluir a devolução (NR-6).' });
+      return;
+    }
     setIsSubmittingReturn(true);
     try {
-      // Bom estado volta à obra de origem da entrega; avariado/descarte não. O banco move o estoque e grava o Kardex.
-      const { error: updateError } = await supabase
-        .from('epi_assignments')
-        .update({
-          returned_at: new Date().toISOString(),
-          condition_on_return: returnCondition
-        })
-        .eq('id', returnModalData.assignmentId);
+      const signatureUrl = await uploadSignature(returnSigRef.current.toDataURL('image/png'));
+      const { error: rpcError } = await supabase.rpc('return_epi', {
+        p_assignment_id: returnModalData.assignmentId,
+        p_condition: returnCondition,
+        p_return_signature_url: signatureUrl,
+        p_return_notes: returnNotes.trim() || null
+      });
 
-      if (updateError) throw updateError;
+      if (rpcError) throw rpcError;
 
       toast({
         type: 'success', 
@@ -294,8 +307,11 @@ export function EpiTrackingTab({ sites = [] }: EpiTrackingTabProps) {
       });
       setReturnModalData(null);
       setReturnNotes('');
+      setHasReturnSig(false);
+      returnSigRef.current?.clear();
       queryClient.invalidateQueries({ queryKey: ['epi-tracking-assignments'] });
       queryClient.invalidateQueries({ queryKey: ['epi-assets'] });
+      queryClient.invalidateQueries({ queryKey: ['site-inventory'] });
     } catch (err: any) {
       toast({ type: 'error', title: 'Erro', message: err.message || 'Falha ao registrar devolução.' });
     } finally {
@@ -536,13 +552,17 @@ export function EpiTrackingTab({ sites = [] }: EpiTrackingTabProps) {
                     <td className="p-4">
                       {item.worker ? (
                         <div>
-                          <Link 
-                            to={`/workers/${item.worker.id}`}
-                            className="font-bold text-foreground hover:text-primary transition-colors flex items-center gap-1"
-                          >
-                            <span>{item.worker.full_name}</span>
-                            <ExternalLink className="w-3 h-3 opacity-50" />
-                          </Link>
+                          {canViewWorkers ? (
+                            <Link 
+                              to={`/workers/${item.worker.id}`}
+                              className="font-bold text-foreground hover:text-primary transition-colors flex items-center gap-1"
+                            >
+                              <span>{item.worker.full_name}</span>
+                              <ExternalLink className="w-3 h-3 opacity-50" />
+                            </Link>
+                          ) : (
+                            <span className="font-bold text-foreground">{item.worker.full_name}</span>
+                          )}
                           <div className="text-xs text-muted flex items-center gap-2 mt-0.5">
                             <span>CPF: {item.worker.cpf}</span>
                             {item.worker.current_role && (
@@ -564,7 +584,7 @@ export function EpiTrackingTab({ sites = [] }: EpiTrackingTabProps) {
                     <td className="p-4">
                       <div className="flex items-center gap-3">
                         {item.catalog?.image_url ? (
-                          <img src={item.catalog.image_url} alt="" className="w-9 h-9 rounded object-cover border border-border shrink-0" />
+                          <SignedImage src={item.catalog.image_url} alt={item.catalog?.name || 'EPI'} className="w-9 h-9 rounded object-cover border border-border shrink-0" />
                         ) : (
                           <div className="w-9 h-9 rounded bg-surface-hover border border-border flex items-center justify-center shrink-0">
                             <Shield className="w-4 h-4 text-muted" />
@@ -638,15 +658,16 @@ export function EpiTrackingTab({ sites = [] }: EpiTrackingTabProps) {
                         )}
 
                         {item.generated_pdf_url && (
-                          <a
+                          <SignedLink
                             href={item.generated_pdf_url}
+                            defaultBucket="epi-receipts"
                             target="_blank"
                             rel="noopener noreferrer"
                             className="p-1.5 text-emerald-500 hover:bg-emerald-500/10 rounded border border-emerald-500/20 transition-colors"
                             title="Abrir Ficha de EPI em PDF"
                           >
                             <ExternalLink className="w-4 h-4" />
-                          </a>
+                          </SignedLink>
                         )}
 
                         {!item.digital_signature_url && !item.generated_pdf_url && (
@@ -676,7 +697,7 @@ export function EpiTrackingTab({ sites = [] }: EpiTrackingTabProps) {
                           </button>
                         )}
 
-                        {item.worker?.id && (
+                        {item.worker?.id && canViewWorkers && (
                           <Link
                             to={`/workers/${item.worker.id}`}
                             className="p-1.5 text-muted hover:text-foreground hover:bg-surface-hover rounded transition-colors"
@@ -786,12 +807,27 @@ export function EpiTrackingTab({ sites = [] }: EpiTrackingTabProps) {
                   className="w-full bg-background border border-border rounded-md px-3 py-2 text-foreground text-sm"
                 />
               </div>
+
+              <div>
+                <label className="block text-xs font-medium text-muted mb-1">Assinatura Digital do Recebimento/Devolução (NR-6) *</label>
+                <SignaturePad
+                  ref={returnSigRef}
+                  onStroke={() => setHasReturnSig(true)}
+                  onClear={() => {
+                    returnSigRef.current?.clear();
+                    setHasReturnSig(false);
+                  }}
+                />
+              </div>
             </div>
 
             <div className="flex gap-3 justify-end pt-3 border-t border-border">
               <button
                 type="button"
-                onClick={() => setReturnModalData(null)}
+                onClick={() => {
+                  setReturnModalData(null);
+                  setHasReturnSig(false);
+                }}
                 className="px-4 py-2 text-sm text-muted hover:text-foreground"
               >
                 Cancelar
@@ -799,7 +835,7 @@ export function EpiTrackingTab({ sites = [] }: EpiTrackingTabProps) {
               <button
                 type="button"
                 onClick={handleConfirmReturn}
-                disabled={isSubmittingReturn}
+                disabled={isSubmittingReturn || !hasReturnSig}
                 className="px-4 py-2 bg-primary-dark text-primary-foreground font-semibold rounded-md text-sm disabled:opacity-50 transition-colors"
               >
                 {isSubmittingReturn ? 'Salvando...' : 'Confirmar Devolução'}
@@ -835,7 +871,7 @@ export function EpiTrackingTab({ sites = [] }: EpiTrackingTabProps) {
               <div>
                 <div className="text-xs font-semibold text-muted mb-1.5 uppercase tracking-wider">Assinatura Digital Coletada:</div>
                 <div className="bg-white rounded-lg p-4 border border-border flex items-center justify-center">
-                  <img src={evidenceModalData.signatureUrl} alt="Assinatura Digital" className="max-h-36 object-contain" />
+                  <SignedImage src={evidenceModalData.signatureUrl} defaultBucket="epi-receipts" alt="Assinatura Digital" className="max-h-36 object-contain" />
                 </div>
               </div>
             )}
@@ -844,7 +880,7 @@ export function EpiTrackingTab({ sites = [] }: EpiTrackingTabProps) {
               <div>
                 <div className="text-xs font-semibold text-muted mb-1.5 uppercase tracking-wider">Selfie / Biometria Facial de Auditoria:</div>
                 <div className="bg-background rounded-lg p-2 border border-border flex items-center justify-center">
-                  <img src={evidenceModalData.selfieUrl} alt="Selfie de Auditoria" className="max-h-48 rounded object-cover" />
+                  <SignedImage src={evidenceModalData.selfieUrl} defaultBucket="epi-receipts" alt="Selfie de Auditoria" className="max-h-48 rounded object-cover" />
                 </div>
               </div>
             )}

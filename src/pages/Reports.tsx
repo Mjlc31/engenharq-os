@@ -68,9 +68,10 @@ export function Reports() {
         .order('assigned_at', { ascending: false });
 
       if (error) throw error;
-      setWorkerAssignments(data || []);
+      const onlyEpis = (data || []).filter((a: any) => a.catalog?.item_type !== 'MATERIAL');
+      setWorkerAssignments(onlyEpis);
       // Auto-select all by default
-      setSelectedAssignmentIds((data || []).map(a => a.id));
+      setSelectedAssignmentIds(onlyEpis.map(a => a.id));
     } catch (err: any) {
       toast({ type: 'error', title: 'Erro ao carregar EPIs', message: err.message });
     } finally {

@@ -1,7 +1,9 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
+import { AlertTriangle, RefreshCw } from 'lucide-react';
 
 interface Props {
   children?: ReactNode;
+  compact?: boolean;
 }
 
 interface State {
@@ -24,18 +26,35 @@ export class ErrorBoundary extends Component<Props, State> {
 
   public render() {
     if (this.state.hasError) {
+      const containerClass = this.props.compact
+        ? 'flex flex-col items-center justify-center flex-1 min-h-[360px] bg-surface border border-border rounded-xl text-foreground p-6 text-center'
+        : 'flex flex-col items-center justify-center min-h-screen bg-background text-foreground p-6 text-center';
+
       return (
-        <div className="flex flex-col items-center justify-center min-h-screen bg-gray-50 text-gray-900 p-4">
-          <h1 className="text-2xl font-bold mb-4">Ops! Algo deu errado.</h1>
-          <p className="text-gray-600 mb-6 text-center max-w-md">
-            Ocorreu um erro inesperado. Nossa equipe já foi notificada.
+        <div className={containerClass} role="alert">
+          <div className="w-12 h-12 rounded-full bg-red-500/10 border border-red-500/30 flex items-center justify-center text-red-400 mb-4">
+            <AlertTriangle className="w-6 h-6" />
+          </div>
+          <h1 className="text-xl font-bold mb-2">Algo inesperado aconteceu neste módulo</h1>
+          <p className="text-sm text-muted mb-6 max-w-md">
+            Ocorreu uma falha na renderização desta tela. Os demais módulos continuam operacionais.
           </p>
-          <button
-            onClick={() => window.location.reload()}
-            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm"
-          >
-            Tentar Novamente
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => this.setState({ hasError: false, error: undefined })}
+              className="px-4 py-2 bg-surface-hover border border-border text-foreground rounded-lg hover:bg-border transition-colors text-sm font-medium cursor-pointer"
+            >
+              Tentar Novamente
+            </button>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 bg-primary text-white rounded-lg hover:opacity-90 transition-opacity text-sm font-semibold flex items-center gap-2 cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" /> Recarregar Sistema
+            </button>
+          </div>
         </div>
       );
     }

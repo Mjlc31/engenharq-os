@@ -23,14 +23,16 @@ import { AlmoxarifadoCancelOrderModal } from '../components/features/almoxarifad
 import { KDS_TV_CALL_EVENT, KDS_TV_CHANNEL, playKdsChime } from '../lib/kdsTv';
 import { transfersService } from '../services/transfersService';
 import { siteStockMap } from '../lib/compliance';
+import { usePermission } from '../hooks/usePermission';
+import { SignedImage } from '../components/ui/SignedMedia';
+import { LiveClock, useSecondsTick } from '../components/features/almoxarifado/LiveClock';
 
 export function AlmoxarifadoKds() {
   const queryClient = useQueryClient();
-  const { user, role, customRole } = useAuth();
+  const { user } = useAuth();
   const { toast } = useToast();
 
-  const isAdmin = role === 'ADMIN' || role === 'SAFETY_ENGINEER' || role === 'SITE_MANAGER' || 
-    (customRole && (customRole.toLowerCase().includes('gerente') || customRole.toLowerCase().includes('coordenador') || customRole.toLowerCase().includes('admin') || customRole.toLowerCase().includes('almoxarife') || customRole.toLowerCase().includes('estoquista')));
+  const canCancelOrders = usePermission('operacoes', 'entregas');
 
   // Tab State
   const [activeTab, setActiveTab] = useState<'tv' | 'history' | 'kardex' | 'metrics'>('tv');
@@ -46,7 +48,6 @@ export function AlmoxarifadoKds() {
 
   // TV Controls
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const [currentTime, setCurrentTime] = useState(new Date());
   const [callingOrderId, setCallingOrderId] = useState<string | null>(null);
 
   // Delivery Modal State
@@ -70,18 +71,12 @@ export function AlmoxarifadoKds() {
   // Preview Signature Modal
   const [previewSignatureUrl, setPreviewSignatureUrl] = useState<string | null>(null);
 
-  // Clock Ticker
-  useEffect(() => {
-    const timer = setInterval(() => setCurrentTime(new Date()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-
   // Fetch Sites & Catalog
   useEffect(() => {
     async function fetchInitialData() {
       const [sRes, cRes] = await Promise.all([
         supabase.from('construction_sites').select('*').is('deleted_at', null).order('name'),
-        supabase.from('epi_catalog').select('*').is('deleted_at', null).order('name')
+        supabase.from('epi_catalog').select('*').is('deleted_at', null).eq('status', 'ACTIVE').order('name')
       ]);
       if (sRes.data) setSites(sRes.data as ConstructionSite[]);
       if (cRes.data) setCatalogList(cRes.data as EpiCatalog[]);
@@ -339,22 +334,11 @@ export function AlmoxarifadoKds() {
     return d.toDateString() === today.toDateString();
   }).length;
 
-  // Cálculo de SLA (Tempo decorrido)
-  const getElapsedTime = (requestedAt: string) => {
-    const diffSec = Math.max(0, Math.floor((currentTime.getTime() - new Date(requestedAt).getTime()) / 1000));
-    const mins = Math.floor(diffSec / 60);
-    const secs = diffSec % 60;
-    return {
-      formatted: `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`,
-      totalSec: diffSec
-    };
-  };
-
   // Formatador de Hora (HH:mm)
-  const formatTime = (isoString?: string | null) => {
+  const formatTime = useCallback((isoString?: string | null) => {
     if (!isoString) return '--:--';
     return new Date(isoString).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-  };
+  }, []);
 
   // Workers filtrados no modal
   const filteredWorkers = workersList.filter(w => {
@@ -381,6 +365,8 @@ export function AlmoxarifadoKds() {
   }, [isNewOrderModalOpen, orderSiteId, toast]);
 
   const filteredCatalog = catalogList.filter(c => {
+    const stockAvailable = orderSiteId ? (orderSiteStock[c.id] ?? 0) : (c.current_stock ?? 0);
+    if (stockAvailable <= 0) return false;
     if (!epiSearch.trim()) return true;
     const q = epiSearch.toLowerCase();
     return (
@@ -433,20 +419,19 @@ export function AlmoxarifadoKds() {
             </select>
           </div>
 
-          <div className="bg-surface border border-border rounded-xl px-4 py-1.5 text-center font-mono shadow-xs">
-            <div className="text-xl md:text-2xl font-bold text-primary tracking-wider">
-              {currentTime.toLocaleTimeString('pt-BR')}
-            </div>
-            <div className="text-[11px] text-muted uppercase tracking-widest font-sans">
-              {currentTime.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit' })}
-            </div>
-          </div>
+          <LiveClock
+            showDate
+            className="bg-surface border border-border rounded-xl px-4 py-1.5 text-center font-mono shadow-xs"
+            timeClassName="text-xl md:text-2xl font-bold text-primary tracking-wider"
+            dateClassName="text-[11px] text-muted uppercase tracking-widest font-sans"
+          />
         </div>
 
         {/* Action Controls */}
         <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
           {/* Subir Estoque / Entrada NF */}
           <button
+            aria-label="Subir Estoque / Entrada NF"
             onClick={() => setIsStockEntryModalOpen(true)}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-surface hover:bg-surface-hover text-foreground border border-border font-semibold text-xs transition-all active:scale-95 cursor-pointer shadow-2xs"
             title="Registrar recebimento de carga / NF na obra"
@@ -466,6 +451,7 @@ export function AlmoxarifadoKds() {
 
           {/* Som / Bip */}
           <button
+            aria-label={soundEnabled ? 'Silenciar alertas sonoros' : 'Ativar alertas sonoros'}
             onClick={() => setSoundEnabled(!soundEnabled)}
             className={cn(
               "p-2.5 rounded-xl border transition-all cursor-pointer",
@@ -488,6 +474,7 @@ export function AlmoxarifadoKds() {
 
           {/* Recarregar */}
           <button
+            aria-label="Atualizar dados da fila"
             onClick={loadOrders}
             className="p-2.5 rounded-xl bg-surface border border-border text-muted hover:text-foreground hover:bg-surface-hover transition-all cursor-pointer"
             title="Atualizar Dados"
@@ -644,134 +631,17 @@ export function AlmoxarifadoKds() {
                     </button>
                   </div>
                 ) : (
-                  preparingOrders.map(order => {
-                    const elapsed = getElapsedTime(order.requested_at);
-                    const isUrgent = elapsed.totalSec > 300; // > 5 min
-                    const isModerate = elapsed.totalSec > 180 && elapsed.totalSec <= 300; // 3 a 5 min
-                    const isCalling = callingOrderId === order.id;
-
-                    return (
-                      <div
-                        key={order.id}
-                        className={cn(
-                          "rounded-xl border p-4 bg-surface transition-all duration-200 relative shadow-sm",
-                          isCalling
-                            ? "border-primary bg-primary/10 ring-4 ring-primary/40 scale-[1.01]"
-                            : isUrgent
-                              ? "border-red-500/50 bg-red-950/15"
-                              : isModerate
-                                ? "border-amber-500/50 bg-amber-950/15"
-                                : "border-border hover:border-primary/40"
-                        )}
-                      >
-                        {/* Header do Card */}
-                        <div className="flex items-center justify-between gap-2 border-b border-border/80 pb-2 mb-2.5">
-                          <div className="flex items-center gap-2">
-                            <span className="text-lg font-bold font-mono text-foreground tracking-tight">
-                              #{order.order_number}
-                            </span>
-                            <span className="text-xs text-muted flex items-center gap-1 font-mono">
-                              <Clock className="w-3.5 h-3.5" />
-                              {formatTime(order.requested_at)}
-                            </span>
-                          </div>
-
-                          {/* Tempo Decorrido (SLA) */}
-                          <div className={cn(
-                            "px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold border flex items-center gap-1.5",
-                            isUrgent
-                              ? "bg-red-500/15 text-red-400 border-red-500/30 animate-pulse"
-                              : isModerate
-                                ? "bg-amber-500/15 text-amber-400 border-amber-500/30"
-                                : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
-                          )}>
-                            <span>⏱️</span>
-                            <span>{elapsed.formatted}</span>
-                          </div>
-                        </div>
-
-                        {/* Colaborador */}
-                        <div className="flex items-center gap-3 mb-3">
-                          <div className="w-10 h-10 rounded-full bg-surface-hover border border-border flex items-center justify-center shrink-0 overflow-hidden">
-                            {order.worker?.reference_photo_url ? (
-                              <img 
-                                src={order.worker.reference_photo_url} 
-                                alt={order.worker.full_name} 
-                                className="w-full h-full object-cover" 
-                              />
-                            ) : (
-                              <User className="w-5 h-5 text-muted" />
-                            )}
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <h4 className="text-sm font-bold text-foreground truncate leading-tight">
-                              {order.worker?.full_name || 'Colaborador não identificado'}
-                            </h4>
-                            <p className="text-xs text-muted truncate">
-                              {order.worker?.current_role || 'Função não informada'} • Matrícula: <strong className="text-foreground font-mono">{order.worker?.registration_number || 'S/N'}</strong>
-                            </p>
-                          </div>
-                        </div>
-
-                        {/* Lista de Itens */}
-                        <div className="bg-background/80 rounded-xl p-2.5 border border-border/80 mb-3 space-y-1.5">
-                          <span className="text-[11px] font-semibold uppercase tracking-wider text-muted block">
-                            Itens Solicitados ({order.items.length}):
-                          </span>
-                          {order.items.map((item, idx) => (
-                            <div key={idx} className="flex items-center justify-between text-xs">
-                              <div className="flex items-center gap-2 truncate pr-2">
-                                <span className="px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 font-mono font-bold text-[11px] shrink-0">
-                                  {item.quantity}x
-                                </span>
-                                <span className="text-foreground font-medium truncate">
-                                  {item.name}
-                                </span>
-                                {item.size && (
-                                  <span className="text-[11px] text-muted font-mono">
-                                    ({item.size})
-                                  </span>
-                                )}
-                              </div>
-                              {item.ca_number && (
-                                <span className="text-[11px] text-muted font-mono shrink-0">
-                                  CA: {item.ca_number}
-                                </span>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-
-                        {/* Botões de Ação do Operador */}
-                        <div className="flex items-center gap-2 pt-1">
-                          <button
-                            onClick={() => handleCallOrder(order)}
-                            className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-surface hover:bg-surface-hover text-foreground font-semibold text-xs border border-border transition-all active:scale-98 cursor-pointer shadow-2xs"
-                            title="Chamar no telão com alerta sonoro"
-                          >
-                            <Bell className="w-3.5 h-3.5 text-primary" />
-                            <span>Chamar</span>
-                          </button>
-
-                          <button
-                            onClick={() => setDeliveryModalOrder(order)}
-                            className="flex-2 flex items-center justify-center gap-2 py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-600/20 transition-all active:scale-98 cursor-pointer"
-                          >
-                            <Check className="w-4 h-4 stroke-[2.5]" />
-                            <span>ENTREGAR AGORA</span>
-                          </button>
-
-                          <button aria-label="Cancelar solicitação"
-                            onClick={() => setOrderToDelete(order)}
-                            className="p-2 rounded-xl bg-surface hover:bg-red-500/15 hover:text-red-400 text-muted border border-border transition-colors cursor-pointer"
-                            title="Cancelar Solicitação"
-                          >
-                            <X className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })
+                  preparingOrders.map(order => (
+                    <KdsPreparingCard
+                      key={order.id}
+                      order={order}
+                      isCalling={callingOrderId === order.id}
+                      formatTime={formatTime}
+                      onCallOrder={handleCallOrder}
+                      onDeliverOrder={setDeliveryModalOrder}
+                      onCancelOrder={setOrderToDelete}
+                    />
+                  ))
                 )}
               </div>
             </section>
@@ -852,8 +722,9 @@ export function AlmoxarifadoKds() {
                             </span>
                           )}
 
-                          {isAdmin && (
+                          {canCancelOrders && (
                             <button
+                              aria-label="Estornar ou excluir entrega"
                               onClick={() => setOrderToDelete(order)}
                               className="p-1 rounded-lg bg-surface-hover hover:bg-red-500/15 text-muted hover:text-red-400 border border-border hover:border-red-500/30 transition-colors cursor-pointer"
                               title="Estornar / Excluir Entrega"
@@ -867,7 +738,7 @@ export function AlmoxarifadoKds() {
                       {/* Resumo dos Itens Entregues */}
                       <div className="bg-background/80 rounded-xl p-2.5 text-xs border border-border/80">
                         <div className="flex flex-wrap gap-2">
-                          {order.items.map((it, idx) => (
+                          {(Array.isArray(order.items) ? order.items : []).map((it, idx) => (
                             <span key={idx} className="inline-flex items-center gap-1 bg-surface border border-border px-2 py-0.5 rounded-lg text-[11px] text-foreground">
                               <strong className="text-emerald-400 font-mono">{it.quantity}x</strong> {it.name}
                             </span>
@@ -1270,7 +1141,7 @@ export function AlmoxarifadoKds() {
             <h3 className="text-base font-bold text-foreground mb-2">Comprovante de Assinatura Digital</h3>
             <p className="text-xs text-muted mb-4">Assinatura capturada na entrega do EPI no balcão.</p>
             <div className="bg-white rounded-xl p-4 border border-border mb-4 inline-block max-w-full shadow-inner">
-              <img src={previewSignatureUrl} alt="Assinatura" className="max-h-48 mx-auto" />
+              <SignedImage src={previewSignatureUrl} defaultBucket="epi-receipts" alt="Assinatura" className="max-h-48 mx-auto" />
             </div>
             <div>
               <button
@@ -1292,6 +1163,12 @@ export function AlmoxarifadoKds() {
           onClose={() => setOrderToDelete(null)}
           onSuccess={() => {
             setOrderToDelete(null);
+            queryClient.invalidateQueries({ queryKey: ['epi-assets'] });
+            queryClient.invalidateQueries({ queryKey: ['active-epi-assignments'] });
+            queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+            queryClient.invalidateQueries({ queryKey: ['epi-tracking-assignments'] });
+            queryClient.invalidateQueries({ queryKey: ['workers'] });
+            queryClient.invalidateQueries({ queryKey: ['site-inventory'] });
             loadOrders();
           }}
         />
@@ -1299,3 +1176,146 @@ export function AlmoxarifadoKds() {
     </div>
   );
 }
+
+const KdsPreparingCard = React.memo(function KdsPreparingCard({
+  order,
+  isCalling,
+  formatTime,
+  onCallOrder,
+  onDeliverOrder,
+  onCancelOrder,
+}: {
+  order: AlmoxarifadoOrder;
+  isCalling: boolean;
+  formatTime: (iso?: string | null) => string;
+  onCallOrder: (order: AlmoxarifadoOrder) => void;
+  onDeliverOrder: (order: AlmoxarifadoOrder) => void;
+  onCancelOrder: (order: AlmoxarifadoOrder) => void;
+}) {
+  const nowMs = useSecondsTick();
+  const diffSec = Math.max(0, Math.floor((nowMs - new Date(order.requested_at).getTime()) / 1000));
+  const mins = Math.floor(diffSec / 60);
+  const secs = diffSec % 60;
+  const formatted = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  const isUrgent = diffSec > 300;
+  const isModerate = diffSec > 180 && diffSec <= 300;
+  const orderItems = Array.isArray(order.items) ? order.items : [];
+
+  return (
+    <div
+      className={cn(
+        "rounded-xl border p-4 bg-surface transition-all duration-200 relative shadow-sm",
+        isCalling
+          ? "border-primary bg-primary/10 ring-4 ring-primary/40 scale-[1.01]"
+          : isUrgent
+            ? "border-red-500/50 bg-red-950/15"
+            : isModerate
+              ? "border-amber-500/50 bg-amber-950/15"
+              : "border-border hover:border-primary/40"
+      )}
+    >
+      <div className="flex items-center justify-between gap-2 border-b border-border/80 pb-2 mb-2.5">
+        <div className="flex items-center gap-2">
+          <span className="text-lg font-bold font-mono text-foreground tracking-tight">
+            #{order.order_number}
+          </span>
+          <span className="text-xs text-muted flex items-center gap-1 font-mono">
+            <Clock className="w-3.5 h-3.5" />
+            {formatTime(order.requested_at)}
+          </span>
+        </div>
+
+        <div className={cn(
+          "px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold border flex items-center gap-1.5",
+          isUrgent
+            ? "bg-red-500/15 text-red-400 border-red-500/30 animate-pulse"
+            : isModerate
+              ? "bg-amber-500/15 text-amber-400 border-amber-500/30"
+              : "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
+        )}>
+          <span>⏱️</span>
+          <span>{formatted}</span>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-3 mb-3">
+        <div className="w-10 h-10 rounded-full bg-surface-hover border border-border flex items-center justify-center shrink-0 overflow-hidden">
+          {order.worker?.reference_photo_url ? (
+            <SignedImage
+              src={order.worker.reference_photo_url}
+              defaultBucket="worker-photos"
+              alt={order.worker.full_name}
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <User className="w-5 h-5 text-muted" />
+          )}
+        </div>
+        <div className="min-w-0 flex-1">
+          <h4 className="text-sm font-bold text-foreground truncate leading-tight">
+            {order.worker?.full_name || 'Colaborador não identificado'}
+          </h4>
+          <p className="text-xs text-muted truncate">
+            {order.worker?.current_role || 'Função não informada'} • Matrícula: <strong className="text-foreground font-mono">{order.worker?.registration_number || 'S/N'}</strong>
+          </p>
+        </div>
+      </div>
+
+      <div className="bg-background/80 rounded-xl p-2.5 border border-border/80 mb-3 space-y-1.5">
+        <span className="text-[11px] font-semibold uppercase tracking-wider text-muted block">
+          Itens Solicitados ({orderItems.length}):
+        </span>
+        {orderItems.map((item, idx) => (
+          <div key={idx} className="flex items-center justify-between text-xs">
+            <div className="flex items-center gap-2 truncate pr-2">
+              <span className="px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 font-mono font-bold text-[11px] shrink-0">
+                {item.quantity}x
+              </span>
+              <span className="text-foreground font-medium truncate">
+                {item.name}
+              </span>
+              {item.size && (
+                <span className="text-[11px] text-muted font-mono">
+                  ({item.size})
+                </span>
+              )}
+            </div>
+            {item.ca_number && (
+              <span className="text-[11px] text-muted font-mono shrink-0">
+                CA: {item.ca_number}
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <div className="flex items-center gap-2 pt-1">
+        <button
+          onClick={() => onCallOrder(order)}
+          className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-surface hover:bg-surface-hover text-foreground font-semibold text-xs border border-border transition-all active:scale-98 cursor-pointer shadow-2xs"
+          title="Chamar no telão com alerta sonoro"
+        >
+          <Bell className="w-3.5 h-3.5 text-primary" />
+          <span>Chamar</span>
+        </button>
+
+        <button
+          onClick={() => onDeliverOrder(order)}
+          className="flex-2 flex items-center justify-center gap-2 py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-600/20 transition-all active:scale-98 cursor-pointer"
+        >
+          <Check className="w-4 h-4 stroke-[2.5]" />
+          <span>ENTREGAR AGORA</span>
+        </button>
+
+        <button
+          aria-label="Cancelar solicitação"
+          onClick={() => onCancelOrder(order)}
+          className="p-2 rounded-xl bg-surface hover:bg-red-500/15 hover:text-red-400 text-muted border border-border transition-colors cursor-pointer"
+          title="Cancelar Solicitação"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+    </div>
+  );
+});

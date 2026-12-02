@@ -114,8 +114,14 @@ export function computeCompliance({ today, catalogs, workers, asos, trainings }:
 }
 
 // Saldo por item numa obra (a entrega e a transferência debitam a obra, não o total do catálogo).
-export function siteStockMap(rows: { catalog_id: string; quantity: number | null }[]): Record<string, number> {
+export function siteStockMap(
+  rows: { catalog_id: string; quantity: number | null; site_id?: string | null }[],
+  siteId?: string | null
+): Record<string, number> {
   const map: Record<string, number> = {};
-  for (const r of rows) map[r.catalog_id] = (map[r.catalog_id] ?? 0) + (r.quantity ?? 0);
+  for (const r of rows) {
+    if (siteId && r.site_id !== siteId) continue;
+    map[r.catalog_id] = (map[r.catalog_id] ?? 0) + (r.quantity ?? 0);
+  }
   return map;
 }

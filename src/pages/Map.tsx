@@ -69,7 +69,7 @@ export function MapTracking() {
     setError(null);
     try {
       const [sitesData, assignmentsData, workersData] = await Promise.all([
-        supabase.from('construction_sites').select('*'),
+        supabase.from('construction_sites').select('*').is('deleted_at', null),
         supabase.from('epi_assignments')
           .select(`*, catalog:epi_catalog!catalog_id(*), epi:epi_catalog!catalog_id(*), worker:workers(*)`)
           .is('returned_at', null)
@@ -233,7 +233,7 @@ export function MapTracking() {
                 <div>
                   <h2 className="font-bold text-foreground leading-tight">{selectedSiteInfo.name}</h2>
                   <p className="text-xs text-muted mt-1 flex items-center gap-1">
-                    <MapPin className="w-3 h-3" /> Maceió, AL
+                    <MapPin className="w-3 h-3" /> {selectedSiteInfo.city || selectedSiteInfo.address || 'Localidade não informada'}
                   </p>
                 </div>
               </div>
@@ -280,7 +280,7 @@ export function MapTracking() {
                         </div>
                         <div className="overflow-hidden">
                           <p className="text-sm font-medium text-foreground leading-none mb-1 truncate" title={w.full_name}>{w.full_name}</p>
-                          <p className="text-[11px] text-muted truncate">{w.role || 'Sem cargo'}</p>
+                          <p className="text-[11px] text-muted truncate">{w.current_role || w.initial_role || 'Sem cargo'}</p>
                         </div>
                       </div>
                     ))

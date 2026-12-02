@@ -9,6 +9,7 @@ export function LossForm({ workers, setIsSignatureModalOpen, setPendingLoss }: {
   const [activeAssignments, setActiveAssignments] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [observations, setObservations] = useState('');
 
   useEffect(() => {
     if (selectedWorkerId) {
@@ -44,6 +45,7 @@ export function LossForm({ workers, setIsSignatureModalOpen, setPendingLoss }: {
       assignmentId: a.id, 
       workerId: selectedWorkerId, 
       reason: 'Perda/Extravio',
+      observations: observations.trim() || undefined,
       catalogName: a.catalog?.name,
       catalogId: a.catalog_id
     });
@@ -60,6 +62,18 @@ export function LossForm({ workers, setIsSignatureModalOpen, setPendingLoss }: {
             <option value="">Selecione o Trabalhador</option>
             {workers.map(w => <option key={w.id} value={w.id}>{w.full_name}</option>)}
           </select>
+        </div>
+
+        <div className="space-y-2">
+          <label className="text-sm font-medium text-muted">Observações do Extravio (opcional)</label>
+          <input
+            aria-label="Observações do Extravio"
+            type="text"
+            value={observations}
+            onChange={e => setObservations(e.target.value)}
+            placeholder="Descreva as circunstâncias do extravio..."
+            className="w-full px-4 py-2 bg-background border border-border rounded-md text-sm"
+          />
         </div>
         
         {loading && <p className="text-sm text-muted">Carregando EPIs pendentes...</p>}

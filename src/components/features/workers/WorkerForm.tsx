@@ -5,6 +5,7 @@ import { X, Upload, UserCircle2, Check, AlertCircle } from 'lucide-react';
 import { uploadImage } from '../../../lib/storage';
 import { useToast } from '../../ui/Toast';
 import { isValidCPF, applyCpfMask } from '../../../lib/validators';
+import { SignedImage } from '../../ui/SignedMedia';
 
 interface WorkerFormProps {
   sites: ConstructionSite[];
@@ -100,7 +101,7 @@ export function WorkerForm({ sites, onClose, onSave }: WorkerFormProps) {
           <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4 sm:gap-6">
             <div className="w-24 h-24 rounded-full bg-surface-hover border border-border flex items-center justify-center overflow-hidden relative group shrink-0">
               {referencePhotoUrl ? (
-                <img src={referencePhotoUrl} alt="Foto" className="w-full h-full object-cover" />
+                <SignedImage src={referencePhotoUrl} defaultBucket="worker-photos" alt="Foto" className="w-full h-full object-cover" />
               ) : (
                 <UserCircle2 className="w-10 h-10 text-muted" />
               )}
