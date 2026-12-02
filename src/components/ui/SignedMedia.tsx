@@ -1,6 +1,7 @@
 
 import React from 'react';
 import { resolveSignedUrl, useSignedUrl } from '../../lib/storage';
+import { isWebUrl } from '../../lib/safeUrl';
 
 interface SignedImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
   src?: string | null;
@@ -32,6 +33,11 @@ export function SignedLink({ href, defaultBucket, children, onClick, target, ...
     const win = newTab ? window.open('', '_blank') : null;
     if (win) win.opener = null;
     const freshUrl = (await resolveSignedUrl(href, undefined, defaultBucket)) || signedHref;
+    // O valor vem do banco: só navega para endereço web (bloqueia javascript:, data: etc.).
+    if (!isWebUrl(freshUrl)) {
+      win?.close();
+      return;
+    }
     if (win) {
       win.location.href = freshUrl;
     } else {
