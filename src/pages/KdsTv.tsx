@@ -119,6 +119,10 @@ export function KdsTv() {
     .sort((a, b) => (b.delivered_at as string).localeCompare(a.delivered_at as string));
   const calling = orders.find(o => o.id === callingId) ?? null;
   const stale = !isOnline || loadFailed;
+  // Nunca recebeu uma fila válida: não dá para afirmar que está livre (pode haver gente esperando).
+  const noData = loaded && loadFailed && lastUpdatedAt === null;
+  const queueEmpty = !loaded ? 'Carregando fila…' : noData ? 'Não foi possível carregar a fila' : 'Fila livre no momento';
+  const deliveredEmpty = !loaded || noData ? '' : 'Nenhuma entrega na última hora.';
 
   return (
     // Margem de ~2,5% nas bordas: muitas TVs cortam a imagem (overscan).
@@ -166,7 +170,7 @@ export function KdsTv() {
       </AnimatePresence>
 
       <main className="grid grid-cols-2 gap-[2vw] flex-1 min-h-0">
-        <Column title="Em separação" count={queue.length} empty={loaded ? 'Fila livre no momento' : 'Carregando fila…'}>
+        <Column title="Em separação" count={noData ? null : queue.length} empty={queueEmpty} emptyTone={noData ? 'error' : 'muted'}>
           {queue.slice(0, MAX_PER_COLUMN).map(order => (
             <KdsTvQueueRow key={order.id} order={order} isCalling={order.id === callingId} />
           ))}
@@ -175,7 +179,7 @@ export function KdsTv() {
           )}
         </Column>
 
-        <Column title="Entregues agora" count={delivered.length} empty={loaded ? 'Nenhuma entrega na última hora.' : ''}>
+        <Column title="Entregues agora" count={noData ? null : delivered.length} empty={deliveredEmpty}>
           {delivered.slice(0, MAX_PER_COLUMN).map(order => (
             <li key={order.id} className="rounded-[1.5vh] bg-surface/60 px-[1.6vw] py-[1.6vh] flex items-center gap-[1.6vw]">
               <span className="text-[clamp(2.5rem,6.5vh,5.5rem)] font-black tabular-nums leading-none text-muted shrink-0">#{order.order_number}</span>
@@ -203,17 +207,23 @@ export function KdsTv() {
   );
 }
 
-function Column({ title, count, empty, children }: { title: string; count: number; empty: string; children: React.ReactNode }) {
+function Column({ title, count, empty, emptyTone = 'muted', children }: {
+  title: string;
+  count: number | null;
+  empty: string;
+  emptyTone?: 'muted' | 'error';
+  children: React.ReactNode;
+}) {
   const hasItems = React.Children.toArray(children).some(Boolean);
   return (
     <section className="flex flex-col min-h-0" aria-label={title}>
       <h2 className="flex items-baseline justify-between border-b border-border pb-[1.2vh] mb-[1.6vh] text-[clamp(1.5rem,3.2vh,2.75rem)] font-bold">
         {title}
-        <span className="tabular-nums text-muted">{count}</span>
+        <span className="tabular-nums text-muted">{count ?? '—'}</span>
       </h2>
       {hasItems
         ? <ul className="flex flex-col gap-[1.4vh] overflow-hidden">{children}</ul>
-        : <p className="text-muted text-[clamp(1.25rem,2.6vh,2.25rem)] mt-[4vh] text-center">{empty}</p>}
+        : <p className={cn('text-[clamp(1.25rem,2.6vh,2.25rem)] mt-[4vh] text-center', emptyTone === 'error' ? 'text-red-400 font-bold' : 'text-muted')}>{empty}</p>}
     </section>
   );
 }

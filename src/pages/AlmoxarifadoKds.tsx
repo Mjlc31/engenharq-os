@@ -121,7 +121,10 @@ export function AlmoxarifadoKds() {
   }, [isNewOrderModalOpen, workersList.length]);
 
   // Load Orders
+  // Cada busca tem um número: resposta atrasada de uma obra anterior não sobrescreve a atual.
+  const loadSeqRef = useRef(0);
   const loadOrders = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
       let query = supabase
         .from('almoxarifado_orders')
@@ -134,20 +137,27 @@ export function AlmoxarifadoKds() {
       }
 
       const { data, error } = await query.limit(100);
+      if (seq !== loadSeqRef.current) return;
       if (error) throw error;
       setOrders((data || []) as unknown as AlmoxarifadoOrder[]);
       setLoadFailed(false);
       setLastUpdatedAt(new Date());
     } catch (err: unknown) {
+      if (seq !== loadSeqRef.current) return;
       // Mantém a última fila válida na tela e mostra o banner de falha com "Tentar novamente".
       console.error('Erro ao carregar pedidos KDS:', err);
       setLoadFailed(true);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [selectedSiteId]);
 
+  // Trocou a obra: a fila da obra anterior sai da tela até chegar a resposta da nova.
   useEffect(() => {
+    setOrders([]);
+    setLastUpdatedAt(null);
+    setLoadFailed(false);
+    setLoading(true);
     loadOrders();
   }, [loadOrders]);
 
@@ -371,7 +381,10 @@ export function AlmoxarifadoKds() {
       ? preparingOrders.filter(o => o.status === 'PREPARING')
       : preparingOrders;
   const firstLoad = loading && !lastUpdatedAt;
+  // Nenhuma resposta válida ainda (ex.: rede caída às 7h): não dá para dizer que a fila está vazia.
+  const noData = !lastUpdatedAt && !loading && loadFailed;
   const stale = loadFailed || !isOnline;
+  const countText = (n: number) => (noData ? '—' : String(n));
 
   const deliveredOrders = orders
     .filter(o => o.status === 'DELIVERED')
@@ -599,8 +612,8 @@ export function AlmoxarifadoKds() {
             <div className="bg-surface border border-border rounded-xl p-3.5 flex items-center justify-between hover:border-primary/40 transition-all shadow-xs">
               <div className="space-y-0.5">
                 <p className="text-xs text-muted uppercase tracking-wider font-semibold">Em Fila / Separação</p>
-                <p className="text-2xl font-bold font-mono tabular-nums tracking-tight text-foreground">{preparingOrders.length}</p>
-                <p className="text-xs text-muted">{preparingOrders.length > 0 ? `${preparingOrders.length} aguardando separação` : 'Fila zerada'}</p>
+                <p className="text-2xl font-bold font-mono tabular-nums tracking-tight text-foreground">{countText(preparingOrders.length)}</p>
+                <p className="text-xs text-muted">{noData ? 'Fila não carregada' : preparingOrders.length > 0 ? `${preparingOrders.length} aguardando separação` : 'Fila zerada'}</p>
               </div>
               <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-primary/10 text-primary border border-primary/20">
                 <Clock className="w-4 h-4" />
@@ -610,7 +623,7 @@ export function AlmoxarifadoKds() {
             <div className="bg-surface border border-border rounded-xl p-3.5 flex items-center justify-between hover:border-emerald-500/40 transition-all shadow-xs">
               <div className="space-y-0.5">
                 <p className="text-xs text-muted uppercase tracking-wider font-semibold">Entregues Hoje</p>
-                <p className="text-2xl font-bold font-mono tabular-nums tracking-tight text-emerald-400">{todayDeliveredCount}</p>
+                <p className="text-2xl font-bold font-mono tabular-nums tracking-tight text-emerald-400">{countText(todayDeliveredCount)}</p>
                 <p className="text-xs text-muted">Expedidos no turno</p>
               </div>
               <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
@@ -621,7 +634,7 @@ export function AlmoxarifadoKds() {
             <div className="bg-surface border border-border rounded-xl p-3.5 flex items-center justify-between hover:border-blue-500/40 transition-all shadow-xs">
               <div className="space-y-0.5">
                 <p className="text-xs text-muted uppercase tracking-wider font-semibold">Total de Histórico</p>
-                <p className="text-2xl font-bold font-mono tabular-nums tracking-tight text-foreground">{orders.length}</p>
+                <p className="text-2xl font-bold font-mono tabular-nums tracking-tight text-foreground">{countText(orders.length)}</p>
                 <p className="text-xs text-muted">Movimentações gerais</p>
               </div>
               <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-blue-500/10 text-blue-400 border border-blue-500/20">
@@ -687,12 +700,13 @@ export function AlmoxarifadoKds() {
                   </h2>
                 </div>
                 <span className="px-2.5 py-1 text-xs font-mono tabular-nums font-semibold rounded-full bg-primary/10 text-primary border border-primary/20">
-                  {preparingOrders.length} aguardando
+                  {countText(preparingOrders.length)} aguardando
                 </span>
               </div>
 
               <div className="shrink-0 mb-3">
                 <StatusFilter<QueueFilter>
+                  touch
                   label="Filtrar fila do balcão"
                   value={queueFilter}
                   onChange={setQueueFilter}
@@ -709,6 +723,8 @@ export function AlmoxarifadoKds() {
                   <div aria-busy="true" aria-label="Carregando fila">
                     {Array.from({ length: QUEUE_SKELETON_ROWS }).map((_, i) => <ListItemSkeleton key={i} />)}
                   </div>
+                ) : noData ? (
+                  <QueueLoadError what="a fila" onRetry={loadOrders} />
                 ) : preparingOrders.length > 0 && visibleQueue.length === 0 ? (
                   <p className="text-sm text-muted text-center py-8">Nenhum pedido neste filtro.</p>
                 ) : preparingOrders.length === 0 ? (
@@ -753,7 +769,7 @@ export function AlmoxarifadoKds() {
                   </h2>
                 </div>
                 <span className="px-2.5 py-1 text-xs font-mono tabular-nums font-semibold rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                  {deliveredOrders.length} entregas
+                  {countText(deliveredOrders.length)} entregas
                 </span>
               </div>
 
@@ -762,6 +778,8 @@ export function AlmoxarifadoKds() {
                   <div aria-busy="true" aria-label="Carregando entregas">
                     {Array.from({ length: QUEUE_SKELETON_ROWS }).map((_, i) => <ListItemSkeleton key={i} />)}
                   </div>
+                ) : noData ? (
+                  <QueueLoadError what="as entregas" onRetry={loadOrders} />
                 ) : deliveredOrders.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center text-center p-8 text-muted">
                     <div className="w-14 h-14 rounded-2xl bg-surface flex items-center justify-center mb-3 border border-border shadow-xs">
@@ -811,7 +829,7 @@ export function AlmoxarifadoKds() {
                           {order.signature_url ? (
                             <button
                               onClick={() => setPreviewSignatureUrl(order.signature_url!)}
-                              className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-surface-hover hover:bg-border border border-border text-emerald-400 text-xs font-medium transition-colors cursor-pointer shadow-2xs"
+                              className="min-h-12 flex items-center gap-1.5 px-3 rounded-xl bg-surface-hover hover:bg-border border border-border text-emerald-400 text-xs font-medium transition-colors cursor-pointer shadow-2xs"
                               title="Clique para visualizar assinatura"
                             >
                               <FileCheck className="w-3.5 h-3.5" />
@@ -827,7 +845,7 @@ export function AlmoxarifadoKds() {
                             <button
                               aria-label="Estornar ou excluir entrega"
                               onClick={() => setOrderToDelete(order)}
-                              className="p-1 rounded-lg bg-surface-hover hover:bg-red-500/15 text-muted hover:text-red-400 border border-border hover:border-red-500/30 transition-colors cursor-pointer"
+                              className="min-h-12 min-w-12 flex items-center justify-center rounded-xl bg-surface-hover hover:bg-red-500/15 text-muted hover:text-red-400 border border-border hover:border-red-500/30 transition-colors cursor-pointer"
                               title="Estornar / Excluir Entrega"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -894,7 +912,7 @@ export function AlmoxarifadoKds() {
             <button aria-label="Fechar"
               disabled={delivering}
               onClick={() => setDeliveryModalOrder(null)}
-              className="absolute top-4 right-4 text-muted hover:text-foreground p-1.5 rounded-xl bg-surface-hover transition-colors"
+              className="absolute top-2 right-2 min-h-12 min-w-12 flex items-center justify-center text-muted hover:text-foreground rounded-xl bg-surface-hover transition-colors disabled:opacity-50"
             >
               <X className="w-5 h-5" />
             </button>
@@ -944,7 +962,7 @@ export function AlmoxarifadoKds() {
                 <button
                   type="button"
                   onClick={() => signatureRef.current?.clear()}
-                  className="text-xs text-primary hover:underline cursor-pointer font-medium"
+                  className="min-h-12 px-3 text-sm text-primary hover:underline cursor-pointer font-medium"
                 >
                   Limpar Traço
                 </button>
@@ -1001,8 +1019,9 @@ export function AlmoxarifadoKds() {
         <Modal onClose={() => setIsNewOrderModalOpen(false)} closeDisabled={creatingOrder} className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
           <motion.div {...MODAL_MOTION} className="bg-surface border border-border rounded-2xl w-full max-w-2xl p-4 sm:p-6 shadow-2xl relative max-h-[90vh] flex flex-col text-foreground">
             <button aria-label="Fechar"
+              disabled={creatingOrder}
               onClick={() => setIsNewOrderModalOpen(false)}
-              className="absolute top-4 right-4 text-muted hover:text-foreground p-1.5 rounded-xl bg-surface-hover transition-colors"
+              className="absolute top-2 right-2 min-h-12 min-w-12 flex items-center justify-center text-muted hover:text-foreground rounded-xl bg-surface-hover transition-colors disabled:opacity-50"
             >
               <X className="w-5 h-5" />
             </button>
@@ -1066,7 +1085,7 @@ export function AlmoxarifadoKds() {
                             setSelectedWorker(w);
                             setWorkerSearch('');
                           }}
-                          className="p-2.5 hover:bg-surface-hover cursor-pointer flex items-center justify-between text-xs transition-colors"
+                          className="min-h-12 p-2.5 hover:bg-surface-hover cursor-pointer flex items-center justify-between text-xs transition-colors"
                         >
                           <div>
                             <span className="font-semibold text-foreground block">{w.full_name}</span>
@@ -1130,7 +1149,7 @@ export function AlmoxarifadoKds() {
                             return [...prev, { catalog: epi, quantity: 1, size: '' }];
                           });
                         }}
-                        className="min-h-10 px-3 py-1 rounded-lg bg-primary/10 hover:bg-primary-dark hover:text-white text-primary font-semibold border border-primary/20 transition-all text-xs shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-primary/10 disabled:hover:text-primary"
+                        className="min-h-12 px-4 py-1 rounded-xl bg-primary/10 hover:bg-primary-dark hover:text-white text-primary font-semibold border border-primary/20 transition-all text-xs shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-primary/10 disabled:hover:text-primary"
                       >
                         + Adicionar
                       </button>
@@ -1169,7 +1188,7 @@ export function AlmoxarifadoKds() {
                             onClick={() => {
                               setSelectedItems(prev => prev.map((p, i) => i === idx ? { ...p, quantity: Math.max(1, p.quantity - 1) } : p));
                             }}
-                            className="w-10 h-10 rounded-lg bg-surface-hover text-muted hover:text-foreground flex items-center justify-center font-bold disabled:opacity-40 disabled:cursor-not-allowed"
+                            className="w-12 h-12 rounded-xl bg-surface-hover text-muted hover:text-foreground flex items-center justify-center font-bold disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             -
                           </button>
@@ -1182,7 +1201,7 @@ export function AlmoxarifadoKds() {
                             onClick={() => {
                               setSelectedItems(prev => prev.map((p, i) => i === idx ? { ...p, quantity: Math.min(p.quantity + 1, orderSiteStock[p.catalog.id] ?? 0) } : p));
                             }}
-                            className="w-10 h-10 rounded-lg bg-surface-hover text-muted hover:text-foreground flex items-center justify-center font-bold disabled:opacity-40 disabled:cursor-not-allowed"
+                            className="w-12 h-12 rounded-xl bg-surface-hover text-muted hover:text-foreground flex items-center justify-center font-bold disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             +
                           </button>
@@ -1190,7 +1209,7 @@ export function AlmoxarifadoKds() {
                         <button aria-label="Remover item"
                           type="button"
                           onClick={() => setSelectedItems(prev => prev.filter((_, i) => i !== idx))}
-                          className="text-muted hover:text-red-400 p-1"
+                          className="min-h-12 min-w-12 flex items-center justify-center rounded-xl text-muted hover:text-red-400 hover:bg-red-500/10 transition-colors"
                         >
                           <X className="w-4 h-4" />
                         </button>
@@ -1249,7 +1268,7 @@ export function AlmoxarifadoKds() {
           <div className="bg-surface border border-border rounded-2xl w-full max-w-md p-6 shadow-2xl relative text-center text-foreground">
             <button aria-label="Fechar"
               onClick={() => setPreviewSignatureUrl(null)}
-              className="absolute top-4 right-4 text-muted hover:text-foreground p-1.5 rounded-xl bg-surface-hover transition-colors"
+              className="absolute top-2 right-2 min-h-12 min-w-12 flex items-center justify-center text-muted hover:text-foreground rounded-xl bg-surface-hover transition-colors disabled:opacity-50"
             >
               <X className="w-5 h-5" />
             </button>
@@ -1261,7 +1280,7 @@ export function AlmoxarifadoKds() {
             <div>
               <button
                 onClick={() => setPreviewSignatureUrl(null)}
-                className="px-6 py-2 rounded-xl bg-surface-hover hover:bg-border text-foreground font-semibold text-sm transition-colors border border-border cursor-pointer"
+                className="min-h-12 px-6 py-2 rounded-xl bg-surface-hover hover:bg-border text-foreground font-semibold text-sm transition-colors border border-border cursor-pointer"
               >
                 Fechar
               </button>
@@ -1288,6 +1307,29 @@ export function AlmoxarifadoKds() {
           }}
         />
       )}
+    </div>
+  );
+}
+
+// Sem nenhuma resposta válida do banco: avisa que não carregou, sem zeros nem "fila livre".
+function QueueLoadError({ what, onRetry }: { what: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className="h-full flex flex-col items-center justify-center text-center p-8">
+      <div className="w-14 h-14 rounded-2xl bg-red-500/10 flex items-center justify-center mb-3 border border-red-500/30">
+        <WifiOff className="w-7 h-7 text-red-400" aria-hidden="true" />
+      </div>
+      <h3 className="text-base font-semibold text-red-400">Não foi possível carregar {what}</h3>
+      <p className="text-xs text-muted mt-1 max-w-xs">
+        Pode haver colaborador esperando no balcão. Confira a internet e tente de novo.
+      </p>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="mt-4 min-h-12 flex items-center gap-2 px-4 rounded-xl border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 text-red-300 font-semibold text-sm transition-colors cursor-pointer"
+      >
+        <RefreshCw className="w-4 h-4" aria-hidden="true" />
+        Tentar novamente
+      </button>
     </div>
   );
 }
