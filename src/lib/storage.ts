@@ -12,6 +12,9 @@ const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const ALLOWED_DOC_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'application/pdf']);
 
+// Link temporário de evidência vale 5 min (LGPD): gere na hora de exibir ou abrir.
+export const SIGNED_URL_TTL_SECONDS = 300;
+
 const signedUrlCache = new Map<string, { url: string; expiresAt: number }>();
 
 function extractBucketAndPath(urlOrPath: string, defaultBucket?: string): { bucket: string; path: string } | null {
@@ -47,7 +50,7 @@ function extractBucketAndPath(urlOrPath: string, defaultBucket?: string): { buck
  */
 export async function resolveSignedUrl(
   urlOrPath?: string | null,
-  expiresInSeconds = 3600,
+  expiresInSeconds = SIGNED_URL_TTL_SECONDS,
   defaultBucket?: string
 ): Promise<string | null> {
   if (!urlOrPath) return null;
@@ -99,7 +102,7 @@ export function useSignedUrl(urlOrPath?: string | null, defaultBucket?: string):
       setResolved(urlOrPath);
       return;
     }
-    resolveSignedUrl(urlOrPath, 3600, defaultBucket).then(url => {
+    resolveSignedUrl(urlOrPath, SIGNED_URL_TTL_SECONDS, defaultBucket).then(url => {
       if (active) setResolved(url);
     });
     return () => {
