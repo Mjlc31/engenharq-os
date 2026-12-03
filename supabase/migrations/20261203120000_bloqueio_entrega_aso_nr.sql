@@ -20,6 +20,14 @@
 --    linhas marcadas com "#3".
 -- 3. Como o erro acontece antes do INSERT na mesma transação, nada é baixado do
 --    estoque nem gravado no Kardex quando a entrega é recusada.
+-- 4. Gatilho BEFORE INSERT em epi_assignments (trg_assert_worker_compliance): a trava
+--    vale para QUALQUER gravação de entrega, inclusive Scanner e Operações, que hoje
+--    gravam direto na tabela, a fila offline e a API. O nome começa por "trg_a" para
+--    rodar antes do gatilho de estoque (Postgres roda em ordem alfabética).
+-- 5. Gatilho em epi_catalog (trg_guard_item_type): só Administrador ou Engenharia SST
+--    reclassificam um item como MATERIAL. Sem isso, o almoxarife trocaria o tipo,
+--    entregaria sem a trava e voltaria o tipo.
+-- 6. ASO demissional não conta como ASO válido para receber EPI.
 --
 -- Atenção para a operação: em 03/12/2026 os 3 colaboradores ativos estão sem ASO
 -- cadastrado. Depois de aplicar, nenhum deles recebe EPI até o ASO ser lançado.
@@ -37,7 +45,7 @@ DECLARE
   v_nr text;
   v_nr_until date;
 BEGIN
-  SELECT id, full_name, apt_for_height, apt_for_confined_space
+  SELECT id, apt_for_height, apt_for_confined_space
   INTO v_worker
   FROM public.workers
   WHERE id = p_worker_id AND deleted_at IS NULL;
@@ -51,11 +59,12 @@ BEGIN
   SELECT a.valid_until INTO v_aso_until
   FROM public.worker_asos a
   WHERE a.worker_id = p_worker_id AND a.voided_at IS NULL
+    AND a.type <> 'DEMISSIONAL'::public.aso_type
   ORDER BY a.valid_until DESC NULLS LAST
   LIMIT 1;
 
   IF NOT FOUND OR v_aso_until IS NULL THEN
-    RAISE EXCEPTION 'Entrega bloqueada: % não tem ASO válido cadastrado.', v_worker.full_name
+    RAISE EXCEPTION 'Entrega bloqueada: colaborador sem ASO válido cadastrado.'
       USING ERRCODE = 'check_violation';
   END IF;
   IF v_aso_until < v_today THEN
@@ -118,6 +127,65 @@ $grants$;
 
 COMMENT ON FUNCTION private.assert_worker_compliance(uuid) IS
   'Issue #3: dá erro se o colaborador estiver sem ASO válido ou com NR obrigatória vencida. Usada pelas RPCs de entrega de EPI (não de MATERIAL).';
+
+-- 4. Gatilho: a trava vale para qualquer INSERT de entrega (telas, RPCs, fila offline, API).
+CREATE OR REPLACE FUNCTION private.guard_assignment_compliance()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO ''
+AS $function$
+BEGIN
+  IF COALESCE((SELECT item_type FROM public.epi_catalog WHERE id = NEW.catalog_id), 'EPI') <> 'MATERIAL' THEN
+    PERFORM private.assert_worker_compliance(NEW.worker_id);
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+
+-- 5. Gatilho: só ADMIN ou SAFETY_ENGINEER reclassificam um item como MATERIAL.
+--    Sem usuário logado (auth.uid() nulo: migration, service role) passa.
+CREATE OR REPLACE FUNCTION private.guard_item_type()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO ''
+AS $function$
+BEGIN
+  IF OLD.item_type IS DISTINCT FROM 'MATERIAL' AND NEW.item_type = 'MATERIAL'
+     AND auth.uid() IS NOT NULL
+     AND COALESCE((SELECT public.current_user_role()) IN ('ADMIN', 'SAFETY_ENGINEER'), false) IS NOT TRUE THEN
+    RAISE EXCEPTION 'Só Administrador ou Engenharia SST podem reclassificar um item como MATERIAL.'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION private.guard_assignment_compliance() FROM PUBLIC;
+REVOKE ALL ON FUNCTION private.guard_item_type() FROM PUBLIC;
+DO $grants2$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    REVOKE ALL ON FUNCTION private.guard_assignment_compliance() FROM anon;
+    REVOKE ALL ON FUNCTION private.guard_item_type() FROM anon;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    REVOKE ALL ON FUNCTION private.guard_assignment_compliance() FROM authenticated;
+    REVOKE ALL ON FUNCTION private.guard_item_type() FROM authenticated;
+  END IF;
+END
+$grants2$;
+
+DROP TRIGGER IF EXISTS trg_assert_worker_compliance ON public.epi_assignments;
+CREATE TRIGGER trg_assert_worker_compliance
+  BEFORE INSERT ON public.epi_assignments
+  FOR EACH ROW EXECUTE FUNCTION private.guard_assignment_compliance();
+
+DROP TRIGGER IF EXISTS trg_guard_item_type ON public.epi_catalog;
+CREATE TRIGGER trg_guard_item_type
+  BEFORE UPDATE OF item_type ON public.epi_catalog
+  FOR EACH ROW EXECUTE FUNCTION private.guard_item_type();
 
 -- 2. RPCs de entrega (corpo de produção + linhas #3)
 
@@ -352,6 +420,21 @@ $function$;
 --   IF (SELECT count(*) FROM public.inventory_transactions WHERE site_id = v_site) <> v_kardex_antes THEN
 --     RAISE EXCEPTION 'FALHOU 0: gravou Kardex na entrega recusada'; END IF;
 --
+--   -- 0b) sem ASO, INSERT direto como as telas Scanner e Operações fazem: bloqueado
+--   v_msg := NULL;
+--   BEGIN INSERT INTO public.epi_assignments (catalog_id, worker_id, digital_signature_url, condition_on_delivery)
+--     VALUES (v_epi, v_worker, 'teste/sig.png', 'GOOD');
+--   EXCEPTION WHEN check_violation THEN v_msg := SQLERRM; END;
+--   IF COALESCE(v_msg, '') NOT LIKE 'Entrega bloqueada:%ASO%' THEN RAISE EXCEPTION 'FALHOU 0b: insert direto entregou (%)', v_msg; END IF;
+--
+--   -- 0c) só ASO demissional: continua bloqueado
+--   INSERT INTO public.worker_asos (worker_id, type, issued_at, validity_years, valid_until)
+--   VALUES (v_worker, 'DEMISSIONAL', v_today, 1, v_today + 365);
+--   v_msg := NULL;
+--   BEGIN PERFORM public.assign_epi(v_worker, v_epi, 1, 'teste/sig.png', NULL);
+--   EXCEPTION WHEN check_violation THEN v_msg := SQLERRM; END;
+--   IF COALESCE(v_msg, '') NOT LIKE 'Entrega bloqueada:%ASO%' THEN RAISE EXCEPTION 'FALHOU 0c: ASO demissional liberou (%)', v_msg; END IF;
+--
 --   -- 1) ASO vencido: bloqueia com a data
 --   INSERT INTO public.worker_asos (worker_id, type, issued_at, validity_years, valid_until)
 --   VALUES (v_worker, 'PERIODICO', v_today - 400, 1, v_today - 1);
@@ -380,7 +463,18 @@ $function$;
 --   VALUES (v_worker, v_nr, 'TESTE', now(), v_today + 700);
 --   PERFORM public.assign_epi(v_worker, v_epi, 1, 'teste/sig.png', NULL);
 --
---   RAISE EXCEPTION 'ROLLBACK_TESTE: ok (sem ASO, ASO vencido e NR vencida bloqueiam; MATERIAL e ASO/NR em dia liberam)';
+--   -- 5) almoxarife não reclassifica EPI como MATERIAL; Administrador pode
+--   v_msg := NULL;
+--   PERFORM set_config('request.jwt.claims', json_build_object('sub', (SELECT id FROM public.users WHERE role = 'ALMOXARIFADO' AND deleted_at IS NULL LIMIT 1), 'role', 'authenticated')::text, true);
+--   IF (SELECT public.current_user_role()) = 'ALMOXARIFADO' THEN
+--     BEGIN UPDATE public.epi_catalog SET item_type = 'MATERIAL' WHERE id = v_epi;
+--     EXCEPTION WHEN insufficient_privilege THEN v_msg := SQLERRM; END;
+--     IF v_msg IS NULL THEN RAISE EXCEPTION 'FALHOU 5: almoxarife reclassificou como MATERIAL'; END IF;
+--   END IF;
+--   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
+--   UPDATE public.epi_catalog SET item_type = 'MATERIAL' WHERE id = v_epi;
+--
+--   RAISE EXCEPTION 'ROLLBACK_TESTE: ok (sem ASO, ASO demissional, ASO vencido, NR vencida e INSERT direto bloqueiam; MATERIAL e ASO/NR em dia liberam; só ADMIN/SST reclassificam)';
 -- END
 -- $teste$;
 
@@ -563,4 +657,8 @@ $function$;
 -- END;
 -- $function$;
 --
+-- DROP TRIGGER IF EXISTS trg_guard_item_type ON public.epi_catalog;
+-- DROP TRIGGER IF EXISTS trg_assert_worker_compliance ON public.epi_assignments;
+-- DROP FUNCTION IF EXISTS private.guard_item_type();
+-- DROP FUNCTION IF EXISTS private.guard_assignment_compliance();
 -- DROP FUNCTION IF EXISTS private.assert_worker_compliance(uuid);
