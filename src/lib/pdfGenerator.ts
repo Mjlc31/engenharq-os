@@ -2,7 +2,7 @@ import { PDFDocument, rgb } from 'pdf-lib';
 import { format } from 'date-fns';
 import { supabase } from './supabase';
 import { imageFormat } from './utils';
-import { resolveSignedUrl } from './storage';
+import { resolveSignedUrl, SIGNED_URL_TTL_SECONDS } from './storage';
 import { parseDateLocal, formatDateBr } from './dateUtils';
 import jsPDF from 'jspdf';
 import { Worker, EpiAssignment } from '../types';
@@ -221,7 +221,7 @@ async function safeEmbedImage(pdfDoc: PDFDocument, urlOrData: string): Promise<a
       if (!base64Data) return null;
       bytes = base64ToUint8Array(base64Data);
     } else {
-      const resolvedUrl = (await resolveSignedUrl(urlOrData, 3600)) || urlOrData;
+      const resolvedUrl = (await resolveSignedUrl(urlOrData, SIGNED_URL_TTL_SECONDS)) || urlOrData;
       const response = await fetch(resolvedUrl);
       if (!response.ok) return null;
       bytes = new Uint8Array(await response.arrayBuffer());
