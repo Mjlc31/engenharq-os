@@ -110,7 +110,7 @@ export function AlmoxarifadoStockEntryModal({
           </div>
           <button aria-label="Fechar"
             onClick={onClose}
-            className="text-muted hover:text-foreground p-1 rounded-lg bg-surface-hover transition-colors"
+            className="min-h-12 min-w-12 flex items-center justify-center text-muted hover:text-foreground rounded-lg bg-surface-hover transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
@@ -274,14 +274,14 @@ export function AlmoxarifadoStockEntryModal({
             <button
               type="button"
               onClick={onClose}
-              className="flex-1 py-2.5 rounded-xl bg-surface-hover hover:bg-border text-foreground font-semibold text-xs transition-colors border border-border cursor-pointer"
+              className="flex-1 min-h-12 py-2.5 rounded-xl bg-surface-hover hover:bg-border text-foreground font-semibold text-xs transition-colors border border-border cursor-pointer"
             >
               Cancelar
             </button>
             <button
               type="submit"
               disabled={submitting || !selectedCatalogId || !quantity}
-              className="flex-2 py-2.5 rounded-xl bg-primary-dark hover:bg-primary-darker text-white font-bold text-xs shadow-md shadow-primary/20 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+              className="flex-2 min-h-12 py-2.5 rounded-xl bg-primary-dark hover:bg-primary-darker text-white font-bold text-xs shadow-md shadow-primary/20 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
             >
               {submitting ? (
                 <>

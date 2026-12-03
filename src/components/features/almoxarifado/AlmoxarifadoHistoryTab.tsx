@@ -543,7 +543,7 @@ export function AlmoxarifadoHistoryTab({
             <div>
               <button
                 onClick={() => setPreviewSignatureUrl(null)}
-                className="px-6 py-2 rounded-xl bg-surface-hover hover:bg-border text-foreground font-semibold text-xs transition-colors border border-border cursor-pointer"
+                className="min-h-12 px-6 py-2 rounded-xl bg-surface-hover hover:bg-border text-foreground font-semibold text-xs transition-colors border border-border cursor-pointer"
               >
                 Fechar
               </button>
