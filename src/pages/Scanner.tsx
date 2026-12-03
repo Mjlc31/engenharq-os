@@ -3,6 +3,9 @@ import { Html5QrcodeScanner } from 'html5-qrcode';
 import Webcam from 'react-webcam';
 import { transfersService } from '../services/transfersService';
 import { siteStockMap } from '../lib/compliance';
+import { useDeliveryCompliance } from '../hooks/useDeliveryCompliance';
+import { DeliveryBlockAlert } from '../components/ui/DeliveryBlockAlert';
+import { useToast } from '../components/ui/Toast';
 import { supabase } from '../lib/supabase';
 import { generateEpiReceiptPDF } from '../lib/pdfGenerator';
 import { User, Package, CheckCircle2, AlertCircle, X, Camera, Check, ScanFace, MapPin, RefreshCw, PenTool, ShieldCheck } from 'lucide-react';
@@ -44,6 +47,15 @@ export function Scanner() {
     fetchWorker, 
     confirmAssignment 
   } = useScanner();
+  const { toast } = useToast();
+
+  // ASO/NR do colaborador (#23). Tudo que o Scanner entrega é EPI ou ferramenta: MATERIAL não aparece na lista.
+  const compliance = useDeliveryCompliance([worker?.id]);
+  const blockReason = worker ? compliance.blocks[worker.id] ?? null : null;
+  const complianceChecking = Boolean(worker) && compliance.isLoading;
+  const complianceAlert = (
+    <DeliveryBlockAlert reason={blockReason} checkFailed={compliance.isError} onRetry={compliance.refetch} />
+  );
   
   const webcamRef = useRef<Webcam>(null);
   const [capturedPhoto, setCapturedPhoto] = useState<string | null>(null);
@@ -212,6 +224,10 @@ export function Scanner() {
       setError('Dados do colaborador não encontrados.');
       return;
     }
+    if (blockReason) {
+      toast({ type: 'error', title: 'Entrega bloqueada', message: blockReason });
+      return;
+    }
     
     setLoading(true);
     try {
@@ -231,9 +247,14 @@ export function Scanner() {
       // confirmAssignment separando assinatura vs foto de evidência e persistindo generated_pdf_url
       const sigUrl = evidenceMode === 'signature' ? evidenceUrl : '';
       const selfieUrl = evidenceMode === 'photo' ? evidenceUrl : undefined;
-      const success = await confirmAssignment(worker.id, epis, sigUrl, selfieUrl, null, pdfUrl || undefined);
-      
-      if (success) {
+      const result = await confirmAssignment(worker.id, epis, sigUrl, selfieUrl, null, pdfUrl || undefined);
+
+      if (result.blockedReason) {
+        // Banco recusou por ASO/NR: avisa e mantém EPIs, foto e assinatura na tela
+        toast({ type: 'error', title: 'Entrega bloqueada', message: result.blockedReason });
+        compliance.refetch();
+      }
+      if (result.ok) {
         if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
           try { navigator.vibrate([40, 60, 40]); } catch { /* vibração é opcional */ }
         }
@@ -395,6 +416,7 @@ export function Scanner() {
 
         {step === 'SCAN_EPI' && (
           <div className="space-y-6 animate-in fade-in">
+            {complianceAlert}
             <div className="text-center mb-6">
               <div className="inline-flex items-center justify-center p-3 bg-primary/10 rounded-full mb-4">
                 <Package className="w-6 h-6 text-primary" />
@@ -468,9 +490,10 @@ export function Scanner() {
                   <h3 className="font-bold text-foreground">EPIs Selecionados ({epis.length})</h3>
                   <button 
                     onClick={() => setStep('PHOTO_CAPTURE')}
-                    className="bg-primary-dark hover:bg-primary-darker text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2"
+                    disabled={Boolean(blockReason) || complianceChecking}
+                    className="bg-primary-dark hover:bg-primary-darker text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    Avançar <Check className="w-4 h-4" />
+                    {complianceChecking ? 'Conferindo ASO/NR...' : 'Avançar'} <Check className="w-4 h-4" />
                   </button>
                 </div>
                 <div className="space-y-2">
@@ -530,6 +553,7 @@ export function Scanner() {
 
         {step === 'PHOTO_CAPTURE' && worker && epis.length > 0 && (
           <div className="space-y-6 animate-in fade-in">
+            {complianceAlert}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="bg-background border border-border p-4 rounded-lg flex items-start gap-3">
                 <div className="p-2 bg-surface-hover rounded-md shrink-0"><User className="w-5 h-5 text-muted" /></div>
@@ -668,7 +692,7 @@ export function Scanner() {
             
             <button
               onClick={handleConfirmPhoto}
-              disabled={loading || (evidenceMode === 'photo' && !capturedPhoto) || (evidenceMode === 'signature' && !hasSignatureDrawn)}
+              disabled={loading || Boolean(blockReason) || complianceChecking || (evidenceMode === 'photo' && !capturedPhoto) || (evidenceMode === 'signature' && !hasSignatureDrawn)}
               className="w-full bg-primary-dark hover:bg-primary-darker text-background font-bold py-4 rounded-lg transition-colors text-lg flex justify-center items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed shadow-md hover:shadow-lg"
             >
               {loading ? 'Processando NR-6...' : 'Confirmar Entrega'}

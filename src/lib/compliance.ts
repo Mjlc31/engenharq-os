@@ -125,3 +125,69 @@ export function siteStockMap(
   }
   return map;
 }
+
+// ---------------------------------------------------------------------------
+// Bloqueio de entrega por ASO/NR (#23). Espelha private.assert_worker_compliance (#3):
+// a tela avisa antes, o banco tem a palavra final. As frases são as mesmas do banco.
+// ---------------------------------------------------------------------------
+
+// Só MATERIAL sai sem conferir ASO/NR. EPI e FERRAMENTA bloqueiam (item_type <> 'MATERIAL' no banco).
+export function requiresWorkerCompliance(itemType?: string | null): boolean {
+  return (itemType ?? 'EPI') !== 'MATERIAL';
+}
+
+export interface WorkerComplianceRecords {
+  fullName?: string | null;
+  aptForHeight?: boolean | null;
+  aptForConfinedSpace?: boolean | null;
+  asos: { valid_until: string | null }[];
+  trainings: { training_id: string; nr_code: string | null; valid_until: string | null; completed_at?: string | null }[];
+}
+
+// 'YYYY-MM-DD' -> 'DD/MM/AAAA' sem passar por Date (evita virar o dia por fuso).
+export function formatYmdBr(date: string): string {
+  const [y, m, d] = date.slice(0, 10).split('-');
+  return `${d}/${m}/${y}`;
+}
+
+const nrDigits = (code: string | null) => (code ?? '').replace(/\D/g, '');
+
+// Motivo do bloqueio, ou null quando a entrega de EPI está liberada.
+export function deliveryBlockReason(rec: WorkerComplianceRecords, today: Date): string | null {
+  // ASO: vale o mais recente (maior validade).
+  const aso = rec.asos.filter(a => a.valid_until).sort((a, b) => (b.valid_until as string).localeCompare(a.valid_until as string))[0];
+  if (!aso) return `Entrega bloqueada: ${rec.fullName || 'colaborador'} não tem ASO válido cadastrado.`;
+  if (classifyValidity(aso.valid_until, today) === 'expired') {
+    return `Entrega bloqueada: ASO vencido em ${formatYmdBr(aso.valid_until as string)}.`;
+  }
+
+  // Treinamentos: o mais recente de cada NR (por conclusão, depois validade); o que venceu primeiro bloqueia.
+  const latest = new Map<string, WorkerComplianceRecords['trainings'][number]>();
+  for (const t of rec.trainings) {
+    const cur = latest.get(t.training_id);
+    if (!cur) { latest.set(t.training_id, t); continue; }
+    const byDone = (t.completed_at ?? '').localeCompare(cur.completed_at ?? '');
+    if (byDone > 0 || (byDone === 0 && (t.valid_until ?? '') > (cur.valid_until ?? ''))) latest.set(t.training_id, t);
+  }
+  const expired = [...latest.values()]
+    .filter(t => t.valid_until && classifyValidity(t.valid_until, today) === 'expired')
+    .sort((a, b) => (a.valid_until as string).localeCompare(b.valid_until as string))[0];
+  if (expired) {
+    return `Entrega bloqueada: treinamento ${expired.nr_code || 'NR'} vencido em ${formatYmdBr(expired.valid_until as string)}.`;
+  }
+
+  // NR exigida pela aptidão marcada no cadastro.
+  if (rec.aptForHeight && !rec.trainings.some(t => nrDigits(t.nr_code) === '35')) {
+    return 'Entrega bloqueada: colaborador apto para altura sem treinamento NR-35 registrado.';
+  }
+  if (rec.aptForConfinedSpace && !rec.trainings.some(t => nrDigits(t.nr_code) === '33')) {
+    return 'Entrega bloqueada: colaborador apto para espaço confinado sem treinamento NR-33 registrado.';
+  }
+  return null;
+}
+
+// Erro de bloqueio vindo do banco (RPC ou trigger): mostra a frase como veio.
+export function complianceErrorMessage(err: unknown): string | null {
+  const msg = (err as { message?: string } | null)?.message ?? '';
+  return msg.includes('Entrega bloqueada') ? msg : null;
+}

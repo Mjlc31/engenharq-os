@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { supabase } from '../lib/supabase';
 import { cleanDigits, applyCpfMask } from '../lib/validators';
 import { Worker, EpiInventory } from '../types';
+import { complianceErrorMessage } from '../lib/compliance';
 
 export function useScanner() {
   const queryClient = useQueryClient();
@@ -131,10 +132,12 @@ export function useScanner() {
       queryClient.invalidateQueries({ queryKey: ['epi-tracking-assignments'] });
       queryClient.invalidateQueries({ queryKey: ['workers'] });
 
-      return true;
+      return { ok: true, blockedReason: null };
     } catch (err: unknown) {
-      setError(`Erro ao confirmar: ${(err as { message?: string })?.message ?? String(err)}`);
-      return false;
+      // Bloqueio de ASO/NR vindo do banco (#23): mostra a frase do banco como veio
+      const blockedReason = complianceErrorMessage(err);
+      setError(blockedReason ?? `Erro ao confirmar: ${(err as { message?: string })?.message ?? String(err)}`);
+      return { ok: false, blockedReason };
     } finally {
       setLoading(false);
     }
