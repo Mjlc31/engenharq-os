@@ -2,17 +2,21 @@
 // Resumo diário de alertas (estoque abaixo do mínimo, C.A. e ASO vencendo).
 // Chamada pelo pg_cron (ver supabase/cron/send_alerts_schedule.sql) com `Authorization: Bearer <ALERTS_CRON_SECRET>`.
 //
-// Variáveis (supabase secrets set ...):
+// Variáveis: cadastre pelo painel do Supabase (Edge Functions > Secrets), nunca por
+// `supabase secrets set` com o valor na linha de comando (fica no histórico do terminal).
 //   ALERTS_CRON_SECRET     obrigatório  - segredo compartilhado com o agendamento
 //   RESEND_API_KEY         opcional     - liga o canal e-mail
 //   ALERT_FROM_EMAIL       opcional     - remetente verificado no Resend (ex.: "EngenharQ OS <alertas@seudominio.com>")
-//   ALERT_EXTRA_EMAILS     opcional     - e-mails extras separados por vírgula
-//   ALERT_WEBHOOK_URL      opcional     - liga o canal webhook (n8n, Make, gateway de WhatsApp...)
-//   ALERT_WEBHOOK_SECRET   opcional     - assina o corpo do webhook (HMAC-SHA256 em X-EngenharQ-Signature)
+//   ALERT_WEBHOOK_URL      opcional     - liga o canal webhook (n8n, Make, gateway de WhatsApp...); só https://
+//   ALERT_WEBHOOK_SECRET   obrigatório se houver webhook - assina o corpo (HMAC-SHA256 em X-EngenharQ-Signature)
 //   APP_URL                opcional     - link "Abrir o EngenharQ" no e-mail
+//
+// Dados de ASO (nome e matrícula) só vão por e-mail aos usuários ADMIN e SAFETY_ENGINEER.
+// O webhook recebe as linhas de ASO sem nome nem matrícula, e não existe lista de e-mails extras.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { z } from "npm:zod@3.22.4";
+import { webhookAlert, webhookConfigProblem } from "./privacy.ts";
 
 type AlertType = "LOW_STOCK" | "CA_EXPIRING" | "ASO_EXPIRING";
 
@@ -38,6 +42,10 @@ const bodySchema = z
 
 type Channel = "EMAIL" | "WEBHOOK";
 type ChannelResult = { channel: Channel; status: "SENT" | "FAILED" | "SKIPPED" | "ALREADY_SENT" | "DISABLED"; code?: string };
+
+// PostgREST corta em 1000 linhas por resposta; buscamos em páginas para não perder alertas.
+const PAGE_SIZE = 1000;
+const MAX_PAGES = 50;
 
 // ---------- utilitários ----------
 const json = (body: unknown, status = 200) =>
@@ -181,9 +189,20 @@ Deno.serve(async (req: Request) => {
 
   try {
     // 1. Coleta
-    const { data: rawAlerts, error: alertsErr } = await supabase.rpc("collect_pending_alerts", { p_days: days ?? null });
-    if (alertsErr) throw Object.assign(new Error("collect_failed"), { code: "COLLECT_FAILED", cause: alertsErr.message });
-    const parsedAlerts = z.array(alertRowSchema).safeParse(rawAlerts ?? []);
+    const rawAlerts: unknown[] = [];
+    for (let page = 0; ; page++) {
+      if (page >= MAX_PAGES) throw Object.assign(new Error("too_many_alerts"), { code: "COLLECT_TOO_MANY" });
+      const { data, error: alertsErr } = await supabase
+        .rpc("collect_pending_alerts", { p_days: days ?? null })
+        .order("alert_type")
+        .order("alert_key")
+        .range(page * PAGE_SIZE, (page + 1) * PAGE_SIZE - 1);
+      if (alertsErr) throw Object.assign(new Error("collect_failed"), { code: "COLLECT_FAILED", cause: alertsErr.message });
+      const rows = (data ?? []) as unknown[];
+      rawAlerts.push(...rows);
+      if (rows.length < PAGE_SIZE) break;
+    }
+    const parsedAlerts = z.array(alertRowSchema).safeParse(rawAlerts);
     if (!parsedAlerts.success) throw Object.assign(new Error("bad_shape"), { code: "COLLECT_INVALID_SHAPE" });
     const alerts = parsedAlerts.data;
     const summary = summarize(alerts);
@@ -194,7 +213,7 @@ Deno.serve(async (req: Request) => {
     if (dry_run) return json({ ok: true, dry_run: true, digest_date: digestDate, summary, alerts, request_id: requestId });
     if (alerts.length === 0) return json({ ok: true, digest_date: digestDate, summary, channels: [], request_id: requestId });
 
-    // 2. Destinatários: ADMIN e Engenharia SST ativos + extras
+    // 2. Destinatários: só ADMIN e Engenharia SST ativos (o e-mail traz dados de ASO)
     const { data: users, error: usersErr } = await supabase
       .from("users")
       .select("email")
@@ -202,16 +221,14 @@ Deno.serve(async (req: Request) => {
       .is("deleted_at", null);
     if (usersErr) throw Object.assign(new Error("recipients_failed"), { code: "RECIPIENTS_FAILED", cause: usersErr.message });
     const emailSchema = z.string().email();
-    const extra = (Deno.env.get("ALERT_EXTRA_EMAILS") ?? "").split(",").map((s) => s.trim());
-    const recipients = [...new Set([...(users ?? []).map((u) => u.email as string), ...extra])]
-      .map((e) => e?.toLowerCase())
+    const recipients = [...new Set((users ?? []).map((u) => (u.email as string | null)?.toLowerCase()))]
       .filter((e): e is string => emailSchema.safeParse(e).success);
 
     // 3. Envio por canal, cada um com sua trava diária
     const results: ChannelResult[] = [];
 
-    const runChannel = async (channel: Channel, enabled: boolean, send: () => Promise<void>) => {
-      if (!enabled) return results.push({ channel, status: "DISABLED" });
+    const runChannel = async (channel: Channel, enabled: boolean, send: () => Promise<void>, disabledCode?: string) => {
+      if (!enabled) return results.push({ channel, status: "DISABLED", ...(disabledCode ? { code: disabledCode } : {}) });
       const { data: claimId, error: claimErr } = await supabase.rpc("claim_alert_delivery", {
         p_channel: channel,
         p_digest_date: digestDate,
@@ -265,22 +282,30 @@ Deno.serve(async (req: Request) => {
     });
 
     const webhookUrl = Deno.env.get("ALERT_WEBHOOK_URL");
-    await runChannel("WEBHOOK", Boolean(webhookUrl), async () => {
-      const payload = JSON.stringify({
-        event: "engenharq.alerts.daily_digest",
-        digest_date: digestDate,
-        idempotency_key: `engenharq-alerts-${digestDate}`,
-        summary,
-        alerts: alerts.map(({ alert_type, severity, alert_key, site_name, title, detail, due_date, days_remaining }) => ({
-          alert_type, severity, alert_key, site_name, title, detail, due_date, days_remaining,
-        })),
-      });
-      const headers: Record<string, string> = { "Content-Type": "application/json", "Idempotency-Key": `engenharq-alerts-${digestDate}` };
-      const whSecret = Deno.env.get("ALERT_WEBHOOK_SECRET");
-      if (whSecret) headers["X-EngenharQ-Signature"] = `sha256=${await hmacHex(whSecret, payload)}`;
-      const res = await fetchWithTimeout(webhookUrl!, { method: "POST", headers, body: payload });
-      if (!res.ok) throw Object.assign(new Error(`webhook_${res.status}`), { code: `WEBHOOK_HTTP_${res.status}` });
-    });
+    const whSecret = Deno.env.get("ALERT_WEBHOOK_SECRET");
+    const webhookProblem = webhookConfigProblem(webhookUrl, whSecret);
+    if (webhookUrl && webhookProblem) log("warn", "webhook_insecure_config", { request_id: requestId, code: webhookProblem });
+    await runChannel(
+      "WEBHOOK",
+      webhookProblem === null,
+      async () => {
+        const payload = JSON.stringify({
+          event: "engenharq.alerts.daily_digest",
+          digest_date: digestDate,
+          idempotency_key: `engenharq-alerts-${digestDate}`,
+          summary,
+          alerts: alerts.map(webhookAlert),
+        });
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+          "Idempotency-Key": `engenharq-alerts-${digestDate}`,
+          "X-EngenharQ-Signature": `sha256=${await hmacHex(whSecret!, payload)}`,
+        };
+        const res = await fetchWithTimeout(webhookUrl!, { method: "POST", headers, body: payload });
+        if (!res.ok) throw Object.assign(new Error(`webhook_${res.status}`), { code: `WEBHOOK_HTTP_${res.status}` });
+      },
+      webhookUrl ? webhookProblem ?? undefined : undefined,
+    );
 
     const anyFailed = results.some((r) => r.status === "FAILED");
     return json({ ok: !anyFailed, digest_date: digestDate, summary, channels: results, request_id: requestId }, anyFailed ? 502 : 200);

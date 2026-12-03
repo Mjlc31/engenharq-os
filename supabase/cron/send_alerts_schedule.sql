@@ -2,14 +2,19 @@
 -- Não é migration: rode uma vez no SQL Editor do Supabase DEPOIS de:
 --   1. aplicar a migration 20261126120000_alertas_automaticos.sql
 --   2. publicar a função:   supabase functions deploy send-alerts --no-verify-jwt
---   3. definir o segredo:   supabase secrets set ALERTS_CRON_SECRET=<valor longo e aleatório>
--- Troque os dois valores <...> abaixo. O segredo fica no Vault, não no texto do job.
+--   3. cadastrar o segredo ALERTS_CRON_SECRET pelo painel (Edge Functions > Secrets),
+--      nunca com `supabase secrets set` e o valor na linha de comando (fica no histórico).
+--   4. cadastrar no Vault, pelo painel (Project Settings > Vault > Add new secret), dois segredos:
+--        engq_project_url         = https://<project-ref>.supabase.co
+--        engq_alerts_cron_secret  = o mesmo valor de ALERTS_CRON_SECRET
+--      Não cole o segredo neste arquivo nem no SQL Editor: o histórico de consultas guarda o texto.
+-- Depois rode só o bloco abaixo. O job lê os segredos do Vault, não do texto.
 
 CREATE EXTENSION IF NOT EXISTS pg_cron;
 CREATE EXTENSION IF NOT EXISTS pg_net;
 
-SELECT vault.create_secret('https://<project-ref>.supabase.co', 'engq_project_url');
-SELECT vault.create_secret('<mesmo valor de ALERTS_CRON_SECRET>', 'engq_alerts_cron_secret');
+-- Confere que os dois segredos existem no Vault (deve voltar 2):
+SELECT count(*) FROM vault.secrets WHERE name IN ('engq_project_url', 'engq_alerts_cron_secret');
 
 SELECT cron.unschedule('engq-send-alerts-daily')
  WHERE EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'engq-send-alerts-daily');
