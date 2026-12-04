@@ -1,6 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
 import { supabase } from '../lib/supabase';
-import { deliveryBlockReason } from '../lib/compliance';
 
 export interface DeliveryCompliance {
   // Motivo do bloqueio por colaborador (null = liberado). Ausente enquanto carrega.
@@ -11,6 +10,29 @@ export interface DeliveryCompliance {
   refetch: () => void;
 }
 
+// O banco decide (public.delivery_block_reasons -> private.assert_worker_compliance, #3).
+// A tela não lê ASO nem treinamento: é dado de saúde e a RLS esconde do almoxarife.
+async function fetchBlockReasons(ids: string[]): Promise<Record<string, string | null>> {
+  const { data, error } = await supabase.rpc('delivery_block_reasons', { p_worker_ids: ids });
+  if (error) throw error;
+  const blocks: Record<string, string | null> = {};
+  for (const row of data ?? []) blocks[row.worker_id] = row.reason;
+  return blocks;
+}
+
+// Reconfere um colaborador logo antes de subir assinatura/selfie, para não deixar arquivo
+// biométrico solto no armazenamento quando a entrega vai ser recusada.
+// Devolve o motivo do bloqueio, ou null se liberado ou se não deu para conferir
+// (nesse caso o banco continua barrando na gravação).
+export async function recheckDeliveryBlock(workerId: string): Promise<string | null> {
+  try {
+    const blocks = await fetchBlockReasons([workerId]);
+    return blocks[workerId] ?? null;
+  } catch {
+    return null;
+  }
+}
+
 // Confere ASO e NR de um ou mais colaboradores antes da entrega de EPI (#23).
 export function useDeliveryCompliance(workerIds: (string | null | undefined)[]): DeliveryCompliance {
   const ids = [...new Set(workerIds.filter((id): id is string => Boolean(id)))].sort();
@@ -19,48 +41,7 @@ export function useDeliveryCompliance(workerIds: (string | null | undefined)[]):
     queryKey: ['delivery-compliance', ids],
     enabled: ids.length > 0,
     staleTime: 60_000,
-    queryFn: async () => {
-      const [workersRes, asosRes, trainingsRes] = await Promise.all([
-        supabase.from('workers').select('id, full_name, apt_for_height, apt_for_confined_space').in('id', ids).is('deleted_at', null),
-        supabase.from('worker_asos').select('worker_id, valid_until').in('worker_id', ids).is('voided_at', null),
-        supabase
-          .from('worker_trainings')
-          .select('worker_id, training_id, valid_until, completed_at, training:training_catalog(nr_code)')
-          .in('worker_id', ids)
-          .is('voided_at', null),
-      ]);
-      if (workersRes.error) throw workersRes.error;
-      if (asosRes.error) throw asosRes.error;
-      if (trainingsRes.error) throw trainingsRes.error;
-
-      const today = new Date();
-      const blocks: Record<string, string | null> = {};
-      for (const id of ids) {
-        const worker = (workersRes.data ?? []).find(w => w.id === id);
-        if (!worker) {
-          blocks[id] = 'Entrega bloqueada: colaborador não encontrado ou excluído.';
-          continue;
-        }
-        blocks[id] = deliveryBlockReason(
-          {
-            fullName: worker.full_name,
-            aptForHeight: worker.apt_for_height,
-            aptForConfinedSpace: worker.apt_for_confined_space,
-            asos: (asosRes.data ?? []).filter(a => a.worker_id === id),
-            trainings: (trainingsRes.data ?? [])
-              .filter(t => t.worker_id === id)
-              .map(t => ({
-                training_id: t.training_id,
-                valid_until: t.valid_until,
-                completed_at: t.completed_at,
-                nr_code: (t.training as { nr_code: string } | null)?.nr_code ?? null,
-              })),
-          },
-          today
-        );
-      }
-      return blocks;
-    },
+    queryFn: () => fetchBlockReasons(ids),
   });
 
   return {

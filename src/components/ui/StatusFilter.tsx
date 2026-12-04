@@ -12,9 +12,11 @@ interface StatusFilterProps<T extends string> {
   options: StatusFilterOption<T>[];
   value: T;
   onChange: (value: T) => void;
+  /** Alvo de toque de 48px (tablet/celular no balcão). */
+  touch?: boolean;
 }
 
-export function StatusFilter<T extends string>({ label, options, value, onChange }: StatusFilterProps<T>) {
+export function StatusFilter<T extends string>({ label, options, value, onChange, touch = false }: StatusFilterProps<T>) {
   return (
     <div role="group" aria-label={label} className="flex flex-wrap gap-2">
       {options.map(option => {
@@ -27,6 +29,7 @@ export function StatusFilter<T extends string>({ label, options, value, onChange
             onClick={() => onChange(option.value)}
             className={cn(
               'inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+              touch && 'min-h-12 px-4 text-sm',
               active ? 'border-primary/40 bg-primary/10 text-primary' : 'border-border bg-surface text-muted hover:text-foreground hover:bg-surface-hover'
             )}
           >

@@ -3,7 +3,7 @@ import { Html5QrcodeScanner } from 'html5-qrcode';
 import Webcam from 'react-webcam';
 import { transfersService } from '../services/transfersService';
 import { siteStockMap } from '../lib/compliance';
-import { useDeliveryCompliance } from '../hooks/useDeliveryCompliance';
+import { useDeliveryCompliance, recheckDeliveryBlock } from '../hooks/useDeliveryCompliance';
 import { DeliveryBlockAlert } from '../components/ui/DeliveryBlockAlert';
 import { useToast } from '../components/ui/Toast';
 import { supabase } from '../lib/supabase';
@@ -231,6 +231,13 @@ export function Scanner() {
     
     setLoading(true);
     try {
+      // Reconfere ASO/NR antes de subir foto/assinatura: sem arquivo solto se a entrega vai ser recusada
+      const fresh = await recheckDeliveryBlock(worker.id);
+      if (fresh) {
+        compliance.refetch();
+        toast({ type: 'error', title: 'Entrega bloqueada', message: fresh });
+        return;
+      }
       const evidenceUrlToUpload = evidenceMode === 'photo' ? capturedPhoto! : signatureUrlData!;
       const pdfBlob = await generateEpiReceiptPDF(worker, epis, evidenceUrlToUpload);
       

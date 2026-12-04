@@ -6,7 +6,7 @@ import { supabase } from '../lib/supabase';
 import { uploadSignature, uploadImage } from '../lib/storage';
 import { ymdToLocalNoonIso } from '../lib/dateUtils';
 import { siteStockMap, requiresWorkerCompliance, complianceErrorMessage } from '../lib/compliance';
-import { useDeliveryCompliance } from '../hooks/useDeliveryCompliance';
+import { useDeliveryCompliance, recheckDeliveryBlock } from '../hooks/useDeliveryCompliance';
 import { DeliveryBlockAlert } from '../components/ui/DeliveryBlockAlert';
 import { SignaturePadModal } from '../components/ui/SignaturePadModal';
 import { ReturnForm } from '../components/features/operations/ReturnForm';
@@ -103,7 +103,17 @@ export function Operations() {
 
   const processEntrega = async (signatureDataUrl: string, photoFile?: File) => {
     setSubmitting(true);
+    let delivered = false;
     try {
+      // Reconfere ASO/NR antes de subir assinatura/foto: sem arquivo solto se a entrega vai ser recusada
+      if (selectedWorkerId && itemNeedsCompliance) {
+        const fresh = await recheckDeliveryBlock(selectedWorkerId);
+        if (fresh) {
+          compliance.refetch();
+          toast({ type: 'error', title: 'Entrega bloqueada', message: fresh });
+          return;
+        }
+      }
       const photoUrl = await uploadPhoto(photoFile);
       const signatureUrl = await uploadSignature(signatureDataUrl);
       
@@ -125,6 +135,7 @@ export function Operations() {
       // O banco debita a obra do colaborador e grava o Kardex (trigger trg_epi_assignment_stock)
       const { error: insertError } = await supabase.from('epi_assignments').insert(assignmentsToInsert);
       if (insertError) throw insertError;
+      delivered = true;
 
       toast({ type: 'success', title: 'Sucesso', message: `${quantity} item(ns) entregues, assinados e registrados na ficha.` });
       setSelectedWorkerId('');
@@ -139,7 +150,8 @@ export function Operations() {
       toast({ type: 'error', title: blocked ? 'Entrega bloqueada' : 'Erro na Operação', message: blocked ?? err.message });
     } finally {
       setSubmitting(false);
-      setIsSignatureModalOpen(false);
+      // Na recusa a janela fica aberta e a assinatura não precisa ser refeita
+      if (delivered) setIsSignatureModalOpen(false);
     }
   };
 

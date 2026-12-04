@@ -533,7 +533,7 @@ export function AlmoxarifadoHistoryTab({
 
       {/* Modal: Preview de Assinatura */}
       {previewSignatureUrl && (
-        <Modal onClose={() => setPreviewSignatureUrl(null)} className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
+        <Modal onClose={() => setPreviewSignatureUrl(null)} className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
           <div className="bg-surface border border-border rounded-2xl w-full max-w-md p-6 shadow-2xl relative text-center text-foreground">
             <h3 className="text-base font-bold text-foreground mb-1">Assinatura Digital Coletada</h3>
             <p className="text-xs text-muted mb-4">Comprovante de conferência e posse do EPI no balcão.</p>
@@ -543,7 +543,7 @@ export function AlmoxarifadoHistoryTab({
             <div>
               <button
                 onClick={() => setPreviewSignatureUrl(null)}
-                className="px-6 py-2 rounded-xl bg-surface-hover hover:bg-border text-foreground font-semibold text-xs transition-colors border border-border cursor-pointer"
+                className="min-h-12 px-6 py-2 rounded-xl bg-surface-hover hover:bg-border text-foreground font-semibold text-xs transition-colors border border-border cursor-pointer"
               >
                 Fechar
               </button>

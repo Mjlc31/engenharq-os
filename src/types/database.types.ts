@@ -1264,6 +1264,10 @@ export type Database = {
         }
         Returns: Json
       }
+      delivery_block_reasons: {
+        Args: { p_worker_ids: string[] }
+        Returns: { worker_id: string; reason: string | null }[]
+      }
       current_user_role: {
         Args: Record<PropertyKey, never>
         Returns: Database["public"]["Enums"]["user_role"]

@@ -1,5 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { motion } from 'motion/react';
 import { Modal } from '../components/ui/Modal';
+import { ListItemSkeleton } from '../components/ui/Skeleton';
+import { StatusFilter } from '../components/ui/StatusFilter';
 import { useQueryClient } from '@tanstack/react-query';
 import { supabase } from '../lib/supabase';
 import { uploadSignature } from '../lib/storage';
@@ -11,7 +14,7 @@ import {
   Tv, ExternalLink, Volume2, VolumeX, Plus, CheckCircle2,
   Clock, HardHat, User, AlertCircle, RefreshCw, X, Search, 
   Bell, FileCheck, ArrowRight, ShieldCheck, Check, History,
-  SlidersHorizontal, PackagePlus, Trash2, BarChart3
+  SlidersHorizontal, PackagePlus, Trash2, BarChart3, WifiOff
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { AlmoxarifadoHistoryTab } from '../components/features/almoxarifado/AlmoxarifadoHistoryTab';
@@ -20,10 +23,21 @@ import { AlmoxarifadoMetricsTab } from '../components/features/almoxarifado/Almo
 import { AlmoxarifadoStockEntryModal } from '../components/features/almoxarifado/AlmoxarifadoStockEntryModal';
 import { AlmoxarifadoCancelOrderModal } from '../components/features/almoxarifado/AlmoxarifadoCancelOrderModal';
 
-import { KDS_TV_CALL_EVENT, KDS_TV_CHANNEL, playKdsChime } from '../lib/kdsTv';
+import { KDS_TV_CALL_EVENT, KDS_TV_CHANNEL, playKdsChime, slaLevel } from '../lib/kdsTv';
+
+// Filtro rápido da fila do balcão. "Urgentes" = esperando há mais de 5 min (mesmo SLA do telão).
+type QueueFilter = 'ALL' | 'PREPARING' | 'URGENT';
+const QUEUE_SKELETON_ROWS = 3;
+// A contagem de urgentes só precisa andar a cada 15 s; o cronômetro de cada card continua por segundo.
+const URGENT_TICK_MS = 15_000;
+const MODAL_MOTION = {
+  initial: { opacity: 0, scale: 0.98 },
+  animate: { opacity: 1, scale: 1 },
+  transition: { duration: 0.15, ease: 'easeOut' as const },
+};
 import { transfersService } from '../services/transfersService';
 import { siteStockMap, requiresWorkerCompliance, complianceErrorMessage } from '../lib/compliance';
-import { useDeliveryCompliance } from '../hooks/useDeliveryCompliance';
+import { useDeliveryCompliance, recheckDeliveryBlock } from '../hooks/useDeliveryCompliance';
 import { DeliveryBlockAlert } from '../components/ui/DeliveryBlockAlert';
 import { usePermission } from '../hooks/usePermission';
 import { SignedImage } from '../components/ui/SignedMedia';
@@ -44,6 +58,12 @@ export function AlmoxarifadoKds() {
   const [loading, setLoading] = useState(true);
   const [sites, setSites] = useState<ConstructionSite[]>([]);
   const [selectedSiteId, setSelectedSiteId] = useState<string>('ALL');
+  // 4G instável às 7h: a fila não pode parecer vazia quando na verdade a busca falhou.
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const [queueFilter, setQueueFilter] = useState<QueueFilter>('ALL');
+  const [urgentNowMs, setUrgentNowMs] = useState(() => Date.now());
 
   // Cancel/Delete Order Modal State
   const [orderToDelete, setOrderToDelete] = useState<AlmoxarifadoOrder | null>(null);
@@ -103,7 +123,10 @@ export function AlmoxarifadoKds() {
   }, [isNewOrderModalOpen, workersList.length]);
 
   // Load Orders
+  // Cada busca tem um número: resposta atrasada de uma obra anterior não sobrescreve a atual.
+  const loadSeqRef = useRef(0);
   const loadOrders = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
       let query = supabase
         .from('almoxarifado_orders')
@@ -116,18 +139,45 @@ export function AlmoxarifadoKds() {
       }
 
       const { data, error } = await query.limit(100);
+      if (seq !== loadSeqRef.current) return;
       if (error) throw error;
       setOrders((data || []) as unknown as AlmoxarifadoOrder[]);
-    } catch (err: any) {
+      setLoadFailed(false);
+      setLastUpdatedAt(new Date());
+    } catch (err: unknown) {
+      if (seq !== loadSeqRef.current) return;
+      // Mantém a última fila válida na tela e mostra o banner de falha com "Tentar novamente".
       console.error('Erro ao carregar pedidos KDS:', err);
+      setLoadFailed(true);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [selectedSiteId]);
 
+  // Trocou a obra: a fila da obra anterior sai da tela até chegar a resposta da nova.
   useEffect(() => {
+    setOrders([]);
+    setLastUpdatedAt(null);
+    setLoadFailed(false);
+    setLoading(true);
     loadOrders();
   }, [loadOrders]);
+
+  useEffect(() => {
+    const goOnline = () => { setIsOnline(true); loadOrders(); };
+    const goOffline = () => setIsOnline(false);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, [loadOrders]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setUrgentNowMs(Date.now()), URGENT_TICK_MS);
+    return () => clearInterval(timer);
+  }, []);
 
   // Supabase Realtime Listener
   useEffect(() => {
@@ -201,6 +251,15 @@ export function AlmoxarifadoKds() {
     const signatureDataUrl = signatureRef.current.toDataURL('image/png');
     setDelivering(true);
     try {
+      // Reconfere ASO/NR antes de subir a assinatura: sem arquivo solto se a entrega vai ser recusada
+      if (deliveryModalOrder.worker_id && orderNeedsCompliance(deliveryModalOrder)) {
+        const fresh = await recheckDeliveryBlock(deliveryModalOrder.worker_id);
+        if (fresh) {
+          compliance.refetch();
+          toast({ type: 'error', title: 'Entrega bloqueada', message: fresh });
+          return;
+        }
+      }
       const signatureUrl = await uploadSignature(signatureDataUrl);
       const deliveredBy = user?.email || 'Almoxarife';
 
@@ -344,6 +403,19 @@ export function AlmoxarifadoKds() {
   }
   const modalBlockReason = deliveryModalOrder ? orderBlockReason(deliveryModalOrder) : null;
   const modalComplianceChecking = Boolean(deliveryModalOrder?.worker_id) && compliance.isLoading;
+  const isUrgent = (o: AlmoxarifadoOrder) => slaLevel((urgentNowMs - new Date(o.requested_at).getTime()) / 1000) === 'late';
+  const urgentCount = preparingOrders.filter(isUrgent).length;
+  const separatingCount = preparingOrders.filter(o => o.status === 'PREPARING').length;
+  const visibleQueue = queueFilter === 'URGENT'
+    ? preparingOrders.filter(isUrgent)
+    : queueFilter === 'PREPARING'
+      ? preparingOrders.filter(o => o.status === 'PREPARING')
+      : preparingOrders;
+  const firstLoad = loading && !lastUpdatedAt;
+  // Nenhuma resposta válida ainda (ex.: rede caída às 7h): não dá para dizer que a fila está vazia.
+  const noData = !lastUpdatedAt && !loading && loadFailed;
+  const stale = loadFailed || !isOnline;
+  const countText = (n: number) => (noData ? '—' : String(n));
 
   const deliveredOrders = orders
     .filter(o => o.status === 'DELIVERED')
@@ -415,12 +487,12 @@ export function AlmoxarifadoKds() {
               <h1 className="text-xl md:text-2xl font-bold tracking-tight text-foreground uppercase">
                 Painel Almoxarifado <span className="text-primary">EngenharQ</span>
               </h1>
-              <span className="flex items-center gap-1.5 px-2.5 py-0.5 text-[11px] font-bold uppercase rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/25">
+              <span className="flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-bold uppercase rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/25">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
                 Ao Vivo
               </span>
             </div>
-            <p className="text-xs text-muted font-mono">
+            <p className="text-xs text-muted font-mono tabular-nums">
               Central de Atendimento, Comandas Rápidas & Histórico Transacional
             </p>
           </div>
@@ -444,9 +516,9 @@ export function AlmoxarifadoKds() {
 
           <LiveClock
             showDate
-            className="bg-surface border border-border rounded-xl px-4 py-1.5 text-center font-mono shadow-xs"
+            className="bg-surface border border-border rounded-xl px-4 py-1.5 text-center font-mono tabular-nums shadow-xs"
             timeClassName="text-xl md:text-2xl font-bold text-primary tracking-wider"
-            dateClassName="text-[11px] text-muted uppercase tracking-widest font-sans"
+            dateClassName="text-xs text-muted uppercase tracking-widest font-sans"
           />
         </div>
 
@@ -456,7 +528,7 @@ export function AlmoxarifadoKds() {
           <button
             aria-label="Subir Estoque / Entrada NF"
             onClick={() => setIsStockEntryModalOpen(true)}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-surface hover:bg-surface-hover text-foreground border border-border font-semibold text-xs transition-all active:scale-95 cursor-pointer shadow-2xs"
+            className="min-h-12 flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-surface hover:bg-surface-hover text-foreground border border-border font-semibold text-xs transition-all active:scale-95 cursor-pointer shadow-2xs"
             title="Registrar recebimento de carga / NF na obra"
           >
             <PackagePlus className="w-4 h-4 text-emerald-400" />
@@ -466,7 +538,7 @@ export function AlmoxarifadoKds() {
           {/* Nova Retirada no Balcão */}
           <button
             onClick={() => setIsNewOrderModalOpen(true)}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl bg-primary-dark hover:bg-primary-darker text-white font-semibold text-xs md:text-sm shadow-md shadow-primary/20 transition-all active:scale-95 cursor-pointer"
+            className="min-h-12 flex items-center gap-2 px-4 py-2 rounded-xl bg-primary-dark hover:bg-primary-darker text-white font-semibold text-xs md:text-sm shadow-md shadow-primary/20 transition-all active:scale-95 cursor-pointer"
           >
             <Plus className="w-4 h-4 stroke-[2.5]" />
             <span>+ Nova Solicitação</span>
@@ -477,7 +549,7 @@ export function AlmoxarifadoKds() {
             aria-label={soundEnabled ? 'Silenciar alertas sonoros' : 'Ativar alertas sonoros'}
             onClick={() => setSoundEnabled(!soundEnabled)}
             className={cn(
-              "p-2.5 rounded-xl border transition-all cursor-pointer",
+              "min-h-12 min-w-12 flex items-center justify-center p-2.5 rounded-xl border transition-all cursor-pointer",
               soundEnabled ? "bg-primary/10 border-primary/30 text-primary" : "bg-surface border-border text-muted hover:text-foreground"
             )}
             title={soundEnabled ? "Som Ativado (Clique p/ silenciar)" : "Som Silenciado (Clique p/ ativar)"}
@@ -488,7 +560,7 @@ export function AlmoxarifadoKds() {
           {/* Telão do balcão: página só de leitura em janela própria, para arrastar até a TV */}
           <button
             onClick={openTv}
-            className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-surface border border-border text-muted hover:text-foreground hover:bg-surface-hover transition-all cursor-pointer text-xs font-semibold"
+            className="min-h-12 flex items-center gap-2 px-3 py-2.5 rounded-xl bg-surface border border-border text-muted hover:text-foreground hover:bg-surface-hover transition-all cursor-pointer text-xs font-semibold"
             title="Abre o telão da fila em uma nova janela (arraste para a TV)"
           >
             <ExternalLink className="w-4 h-4" aria-hidden="true" />
@@ -499,7 +571,7 @@ export function AlmoxarifadoKds() {
           <button
             aria-label="Atualizar dados da fila"
             onClick={loadOrders}
-            className="p-2.5 rounded-xl bg-surface border border-border text-muted hover:text-foreground hover:bg-surface-hover transition-all cursor-pointer"
+            className="min-h-12 min-w-12 flex items-center justify-center p-2.5 rounded-xl bg-surface border border-border text-muted hover:text-foreground hover:bg-surface-hover transition-all cursor-pointer"
             title="Atualizar Dados"
           >
             <RefreshCw className={cn("w-4 h-4", loading && "animate-spin")} />
@@ -531,7 +603,7 @@ export function AlmoxarifadoKds() {
             <History className="w-4 h-4" />
             <span>2. Histórico com Data e Hora</span>
             {orders.length > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full text-[11px] font-mono bg-surface border border-border text-muted">
+              <span className="px-1.5 py-0.2 rounded-full text-xs font-mono tabular-nums bg-surface border border-border text-muted">
                 {orders.length}
               </span>
             )}
@@ -570,9 +642,9 @@ export function AlmoxarifadoKds() {
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 shrink-0">
             <div className="bg-surface border border-border rounded-xl p-3.5 flex items-center justify-between hover:border-primary/40 transition-all shadow-xs">
               <div className="space-y-0.5">
-                <p className="text-[11px] text-muted uppercase tracking-wider font-semibold">Em Fila / Separação</p>
-                <p className="text-2xl font-bold font-mono tracking-tight text-foreground">{preparingOrders.length}</p>
-                <p className="text-[11px] text-muted">{preparingOrders.length > 0 ? `${preparingOrders.length} aguardando separação` : 'Fila zerada'}</p>
+                <p className="text-xs text-muted uppercase tracking-wider font-semibold">Em Fila / Separação</p>
+                <p className="text-2xl font-bold font-mono tabular-nums tracking-tight text-foreground">{countText(preparingOrders.length)}</p>
+                <p className="text-xs text-muted">{noData ? 'Fila não carregada' : preparingOrders.length > 0 ? `${preparingOrders.length} aguardando separação` : 'Fila zerada'}</p>
               </div>
               <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-primary/10 text-primary border border-primary/20">
                 <Clock className="w-4 h-4" />
@@ -581,9 +653,9 @@ export function AlmoxarifadoKds() {
 
             <div className="bg-surface border border-border rounded-xl p-3.5 flex items-center justify-between hover:border-emerald-500/40 transition-all shadow-xs">
               <div className="space-y-0.5">
-                <p className="text-[11px] text-muted uppercase tracking-wider font-semibold">Entregues Hoje</p>
-                <p className="text-2xl font-bold font-mono tracking-tight text-emerald-400">{todayDeliveredCount}</p>
-                <p className="text-[11px] text-muted">Expedidos no turno</p>
+                <p className="text-xs text-muted uppercase tracking-wider font-semibold">Entregues Hoje</p>
+                <p className="text-2xl font-bold font-mono tabular-nums tracking-tight text-emerald-400">{countText(todayDeliveredCount)}</p>
+                <p className="text-xs text-muted">Expedidos no turno</p>
               </div>
               <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                 <CheckCircle2 className="w-4 h-4" />
@@ -592,9 +664,9 @@ export function AlmoxarifadoKds() {
 
             <div className="bg-surface border border-border rounded-xl p-3.5 flex items-center justify-between hover:border-blue-500/40 transition-all shadow-xs">
               <div className="space-y-0.5">
-                <p className="text-[11px] text-muted uppercase tracking-wider font-semibold">Total de Histórico</p>
-                <p className="text-2xl font-bold font-mono tracking-tight text-foreground">{orders.length}</p>
-                <p className="text-[11px] text-muted">Movimentações gerais</p>
+                <p className="text-xs text-muted uppercase tracking-wider font-semibold">Total de Histórico</p>
+                <p className="text-2xl font-bold font-mono tabular-nums tracking-tight text-foreground">{countText(orders.length)}</p>
+                <p className="text-xs text-muted">Movimentações gerais</p>
               </div>
               <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-blue-500/10 text-blue-400 border border-blue-500/20">
                 <HardHat className="w-4 h-4" />
@@ -603,18 +675,45 @@ export function AlmoxarifadoKds() {
 
             <div className="bg-surface border border-border rounded-xl p-3.5 flex items-center justify-between hover:border-emerald-500/40 transition-all shadow-xs">
               <div className="space-y-0.5">
-                <p className="text-[11px] text-muted uppercase tracking-wider font-semibold">Status Balcão</p>
-                <p className="text-sm font-bold text-emerald-400 flex items-center gap-1.5 mt-1 font-mono">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                  OPERANDO
+                <p className="text-xs text-muted uppercase tracking-wider font-semibold">Status Balcão</p>
+                <p className={cn("text-sm font-bold flex items-center gap-1.5 mt-1 font-mono tabular-nums", stale ? "text-red-400" : "text-emerald-400")}>
+                  <span className={cn("w-2 h-2 rounded-full", stale ? "bg-red-500" : "bg-emerald-500 animate-pulse")} />
+                  {stale ? 'SEM SINCRONIA' : 'OPERANDO'}
                 </p>
-                <p className="text-[11px] text-muted">Sincronização ativa</p>
+                <p className="text-xs text-muted">{stale ? 'Fila pode estar desatualizada' : 'Sincronização ativa'}</p>
               </div>
-              <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                <ShieldCheck className="w-4 h-4" />
+              <div className={cn("w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border", stale ? "bg-red-500/10 text-red-400 border-red-500/20" : "bg-emerald-500/10 text-emerald-400 border-emerald-500/20")}>
+                {stale ? <WifiOff className="w-4 h-4" /> : <ShieldCheck className="w-4 h-4" />}
               </div>
             </div>
           </div>
+
+          {/* Falha de rede / 4G instável: nunca deixar a fila "vazia" em silêncio */}
+          {stale && (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-red-400 shrink-0">
+              <div className="flex items-start gap-2 min-w-0">
+                <WifiOff className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="text-sm font-bold">
+                    {!isOnline ? 'Sem internet: a fila pode estar desatualizada' : 'Falha ao carregar a fila do balcão'}
+                  </p>
+                  <p className="text-xs text-red-300">
+                    {lastUpdatedAt
+                      ? <>Última atualização às <span className="font-mono tabular-nums">{lastUpdatedAt.toLocaleTimeString('pt-BR')}</span>.</>
+                      : 'Nenhuma atualização recebida ainda.'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={loadOrders}
+                className="min-h-12 flex items-center gap-2 px-4 rounded-xl border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 text-red-300 font-semibold text-sm transition-colors cursor-pointer"
+              >
+                <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                Tentar novamente
+              </button>
+            </div>
+          )}
 
           {/* Main Split-Screen Display (Fast-Food KDS) */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 flex-1 min-h-[500px]">
@@ -631,13 +730,35 @@ export function AlmoxarifadoKds() {
                     1. Em Separação / Fila
                   </h2>
                 </div>
-                <span className="px-2.5 py-1 text-xs font-mono font-semibold rounded-full bg-primary/10 text-primary border border-primary/20">
-                  {preparingOrders.length} aguardando
+                <span className="px-2.5 py-1 text-xs font-mono tabular-nums font-semibold rounded-full bg-primary/10 text-primary border border-primary/20">
+                  {countText(preparingOrders.length)} aguardando
                 </span>
               </div>
 
+              <div className="shrink-0 mb-3">
+                <StatusFilter<QueueFilter>
+                  touch
+                  label="Filtrar fila do balcão"
+                  value={queueFilter}
+                  onChange={setQueueFilter}
+                  options={[
+                    { value: 'ALL', label: 'Todos', count: preparingOrders.length },
+                    { value: 'PREPARING', label: 'Em separação', count: separatingCount },
+                    { value: 'URGENT', label: 'Urgentes >5min', count: urgentCount },
+                  ]}
+                />
+              </div>
+
               <div className="flex-1 overflow-y-auto pr-1 space-y-3">
-                {preparingOrders.length === 0 ? (
+                {firstLoad ? (
+                  <div aria-busy="true" aria-label="Carregando fila">
+                    {Array.from({ length: QUEUE_SKELETON_ROWS }).map((_, i) => <ListItemSkeleton key={i} />)}
+                  </div>
+                ) : noData ? (
+                  <QueueLoadError what="a fila" onRetry={loadOrders} />
+                ) : preparingOrders.length > 0 && visibleQueue.length === 0 ? (
+                  <p className="text-sm text-muted text-center py-8">Nenhum pedido neste filtro.</p>
+                ) : preparingOrders.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center text-center p-8 text-muted">
                     <div className="w-14 h-14 rounded-2xl bg-surface flex items-center justify-center mb-3 border border-border shadow-xs">
                       <CheckCircle2 className="w-7 h-7 text-muted" />
@@ -648,13 +769,13 @@ export function AlmoxarifadoKds() {
                     </p>
                     <button
                       onClick={() => setIsNewOrderModalOpen(true)}
-                      className="mt-4 px-4 py-2 text-xs font-semibold text-primary bg-primary/10 hover:bg-primary/20 border border-primary/25 rounded-xl transition-colors cursor-pointer"
+                      className="mt-4 min-h-12 px-4 py-2 text-sm font-semibold text-primary bg-primary/10 hover:bg-primary/20 border border-primary/25 rounded-xl transition-colors cursor-pointer"
                     >
                       + Lançar Pedido Balcão
                     </button>
                   </div>
                 ) : (
-                  preparingOrders.map(order => (
+                  visibleQueue.map(order => (
                     <KdsPreparingCard
                       key={order.id}
                       order={order}
@@ -679,13 +800,19 @@ export function AlmoxarifadoKds() {
                     2. Entregues Recentemente / Prontos
                   </h2>
                 </div>
-                <span className="px-2.5 py-1 text-xs font-mono font-semibold rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                  {deliveredOrders.length} entregas
+                <span className="px-2.5 py-1 text-xs font-mono tabular-nums font-semibold rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                  {countText(deliveredOrders.length)} entregas
                 </span>
               </div>
 
               <div className="flex-1 overflow-y-auto pr-1 space-y-3">
-                {deliveredOrders.length === 0 ? (
+                {firstLoad ? (
+                  <div aria-busy="true" aria-label="Carregando entregas">
+                    {Array.from({ length: QUEUE_SKELETON_ROWS }).map((_, i) => <ListItemSkeleton key={i} />)}
+                  </div>
+                ) : noData ? (
+                  <QueueLoadError what="as entregas" onRetry={loadOrders} />
+                ) : deliveredOrders.length === 0 ? (
                   <div className="h-full flex flex-col items-center justify-center text-center p-8 text-muted">
                     <div className="w-14 h-14 rounded-2xl bg-surface flex items-center justify-center mb-3 border border-border shadow-xs">
                       <Clock className="w-7 h-7 text-muted" />
@@ -704,16 +831,16 @@ export function AlmoxarifadoKds() {
                       {/* Header Card Entregue */}
                       <div className="flex items-center justify-between gap-2 border-b border-border/80 pb-2 mb-2.5">
                         <div className="flex items-center gap-2">
-                          <span className="text-base font-bold font-mono text-foreground">
+                          <span className="text-base font-bold font-mono tabular-nums text-foreground">
                             #{order.order_number}
                           </span>
-                          <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 flex items-center gap-1 font-mono">
+                          <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 flex items-center gap-1 font-mono tabular-nums">
                             <Check className="w-3 h-3 stroke-[2.5]" />
                             Entregue às {formatTime(order.delivered_at)}
                           </span>
                         </div>
 
-                        <span className="text-[11px] text-muted font-mono">
+                        <span className="text-xs text-muted font-mono tabular-nums">
                           {order.delivered_at ? new Date(order.delivered_at).toLocaleDateString('pt-BR') : ''}
                         </span>
                       </div>
@@ -725,7 +852,7 @@ export function AlmoxarifadoKds() {
                             {order.worker?.full_name || 'Colaborador'}
                           </h4>
                           <p className="text-xs text-muted truncate">
-                            {order.worker?.current_role || 'Função'} • Matrícula: <span className="font-mono text-foreground">{order.worker?.registration_number}</span>
+                            {order.worker?.current_role || 'Função'} • Matrícula: <span className="font-mono tabular-nums text-foreground">{order.worker?.registration_number}</span>
                           </p>
                         </div>
 
@@ -734,14 +861,14 @@ export function AlmoxarifadoKds() {
                           {order.signature_url ? (
                             <button
                               onClick={() => setPreviewSignatureUrl(order.signature_url!)}
-                              className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-surface-hover hover:bg-border border border-border text-emerald-400 text-xs font-medium transition-colors cursor-pointer shadow-2xs"
+                              className="min-h-12 flex items-center gap-1.5 px-3 rounded-xl bg-surface-hover hover:bg-border border border-border text-emerald-400 text-xs font-medium transition-colors cursor-pointer shadow-2xs"
                               title="Clique para visualizar assinatura"
                             >
                               <FileCheck className="w-3.5 h-3.5" />
                               <span>Assinado [Ver]</span>
                             </button>
                           ) : (
-                            <span className="px-2.5 py-0.5 rounded-full bg-surface-hover border border-border text-muted text-[11px] font-mono">
+                            <span className="px-2.5 py-0.5 rounded-full bg-surface-hover border border-border text-muted text-xs font-mono tabular-nums">
                               Confirmado
                             </span>
                           )}
@@ -750,7 +877,7 @@ export function AlmoxarifadoKds() {
                             <button
                               aria-label="Estornar ou excluir entrega"
                               onClick={() => setOrderToDelete(order)}
-                              className="p-1 rounded-lg bg-surface-hover hover:bg-red-500/15 text-muted hover:text-red-400 border border-border hover:border-red-500/30 transition-colors cursor-pointer"
+                              className="min-h-12 min-w-12 flex items-center justify-center rounded-xl bg-surface-hover hover:bg-red-500/15 text-muted hover:text-red-400 border border-border hover:border-red-500/30 transition-colors cursor-pointer"
                               title="Estornar / Excluir Entrega"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -763,8 +890,8 @@ export function AlmoxarifadoKds() {
                       <div className="bg-background/80 rounded-xl p-2.5 text-xs border border-border/80">
                         <div className="flex flex-wrap gap-2">
                           {(Array.isArray(order.items) ? order.items : []).map((it, idx) => (
-                            <span key={idx} className="inline-flex items-center gap-1 bg-surface border border-border px-2 py-0.5 rounded-lg text-[11px] text-foreground">
-                              <strong className="text-emerald-400 font-mono">{it.quantity}x</strong> {it.name}
+                            <span key={idx} className="inline-flex items-center gap-1 bg-surface border border-border px-2 py-0.5 rounded-lg text-xs text-foreground">
+                              <strong className="text-emerald-400 font-mono tabular-nums">{it.quantity}x</strong> {it.name}
                             </span>
                           ))}
                         </div>
@@ -812,11 +939,12 @@ export function AlmoxarifadoKds() {
 
       {/* ================= MODAL: ENTREGAR & COLETAR ASSINATURA ================= */}
       {deliveryModalOrder && (
-        <Modal onClose={() => setDeliveryModalOrder(null)} className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface border border-border rounded-2xl w-full max-w-lg p-6 shadow-2xl relative animate-in fade-in zoom-in-95 duration-150 text-foreground">
+        <Modal onClose={() => setDeliveryModalOrder(null)} closeDisabled={delivering} className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 overflow-y-auto">
+          <motion.div {...MODAL_MOTION} className="bg-surface border border-border rounded-2xl w-full max-w-lg p-6 shadow-2xl relative text-foreground my-auto">
             <button aria-label="Fechar"
+              disabled={delivering}
               onClick={() => setDeliveryModalOrder(null)}
-              className="absolute top-4 right-4 text-muted hover:text-foreground p-1.5 rounded-xl bg-surface-hover transition-colors"
+              className="absolute top-2 right-2 min-h-12 min-w-12 flex items-center justify-center text-muted hover:text-foreground rounded-xl bg-surface-hover transition-colors disabled:opacity-50"
             >
               <X className="w-5 h-5" />
             </button>
@@ -843,13 +971,13 @@ export function AlmoxarifadoKds() {
               </div>
               <div className="flex items-center justify-between text-xs">
                 <span className="text-muted">Matrícula:</span>
-                <span className="font-mono text-foreground">{deliveryModalOrder.worker?.registration_number}</span>
+                <span className="font-mono tabular-nums text-foreground">{deliveryModalOrder.worker?.registration_number}</span>
               </div>
               <div className="border-t border-border/80 pt-2 text-xs">
                 <span className="text-muted block mb-1">Itens entregues:</span>
                 <div className="flex flex-wrap gap-1.5">
                   {deliveryModalOrder.items.map((it, idx) => (
-                    <span key={idx} className="bg-surface border border-border px-2 py-0.5 rounded-lg text-[11px] text-foreground">
+                    <span key={idx} className="bg-surface border border-border px-2 py-0.5 rounded-lg text-xs text-foreground">
                       {it.quantity}x {it.name}
                     </span>
                   ))}
@@ -873,7 +1001,7 @@ export function AlmoxarifadoKds() {
                 <button
                   type="button"
                   onClick={() => signatureRef.current?.clear()}
-                  className="text-xs text-primary hover:underline cursor-pointer font-medium"
+                  className="min-h-12 px-3 text-sm text-primary hover:underline cursor-pointer font-medium"
                 >
                   Limpar Traço
                 </button>
@@ -887,7 +1015,7 @@ export function AlmoxarifadoKds() {
                   }}
                 />
               </div>
-              <p className="text-[11px] text-muted text-center">
+              <p className="text-xs text-muted text-center">
                 O colaborador deve assinar na área acima confirmando o recebimento dos EPIs em perfeitas condições.
               </p>
             </div>
@@ -896,8 +1024,9 @@ export function AlmoxarifadoKds() {
             <div className="flex items-center gap-3">
               <button
                 type="button"
+                disabled={delivering}
                 onClick={() => setDeliveryModalOrder(null)}
-                className="flex-1 py-2.5 rounded-xl bg-surface-hover hover:bg-border text-foreground font-semibold text-sm transition-colors cursor-pointer border border-border"
+                className="min-h-12 flex-1 py-2.5 rounded-xl bg-surface-hover hover:bg-border text-foreground font-semibold text-sm transition-colors cursor-pointer border border-border disabled:opacity-50"
               >
                 Cancelar
               </button>
@@ -905,7 +1034,7 @@ export function AlmoxarifadoKds() {
                 type="button"
                 disabled={delivering || Boolean(modalBlockReason) || modalComplianceChecking}
                 onClick={handleConfirmDelivery}
-                className="flex-2 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                className="min-h-12 flex-2 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
               >
                 {delivering ? (
                   <>
@@ -920,17 +1049,18 @@ export function AlmoxarifadoKds() {
                 )}
               </button>
             </div>
-          </div>
+          </motion.div>
         </Modal>
       )}
 
       {/* ================= MODAL: NOVA SOLICITAÇÃO RÁPIDA (BALCÃO) ================= */}
       {isNewOrderModalOpen && (
-        <Modal onClose={() => setIsNewOrderModalOpen(false)} className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface border border-border rounded-2xl w-full max-w-2xl p-6 shadow-2xl relative max-h-[90vh] flex flex-col animate-in fade-in zoom-in-95 duration-150 text-foreground">
+        <Modal onClose={() => setIsNewOrderModalOpen(false)} closeDisabled={creatingOrder} className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+          <motion.div {...MODAL_MOTION} className="bg-surface border border-border rounded-2xl w-full max-w-2xl p-4 sm:p-6 shadow-2xl relative max-h-[90vh] flex flex-col text-foreground">
             <button aria-label="Fechar"
+              disabled={creatingOrder}
               onClick={() => setIsNewOrderModalOpen(false)}
-              className="absolute top-4 right-4 text-muted hover:text-foreground p-1.5 rounded-xl bg-surface-hover transition-colors"
+              className="absolute top-2 right-2 min-h-12 min-w-12 flex items-center justify-center text-muted hover:text-foreground rounded-xl bg-surface-hover transition-colors disabled:opacity-50"
             >
               <X className="w-5 h-5" />
             </button>
@@ -962,14 +1092,14 @@ export function AlmoxarifadoKds() {
                       <div>
                         <p className="text-sm font-bold text-foreground">{selectedWorker.full_name}</p>
                         <p className="text-xs text-muted">
-                          {selectedWorker.current_role || 'Função'} • Matrícula: <strong className="text-foreground font-mono">{selectedWorker.registration_number}</strong>
+                          {selectedWorker.current_role || 'Função'} • Matrícula: <strong className="text-foreground font-mono tabular-nums">{selectedWorker.registration_number}</strong>
                         </p>
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => setSelectedWorker(null)}
-                      className="text-xs text-primary hover:underline cursor-pointer font-medium"
+                      className="min-h-12 px-3 text-sm text-primary hover:underline cursor-pointer font-medium"
                     >
                       Trocar
                     </button>
@@ -994,16 +1124,24 @@ export function AlmoxarifadoKds() {
                             setSelectedWorker(w);
                             setWorkerSearch('');
                           }}
-                          className="p-2.5 hover:bg-surface-hover cursor-pointer flex items-center justify-between text-xs transition-colors"
+                          className="min-h-12 p-2.5 hover:bg-surface-hover cursor-pointer flex items-center justify-between text-xs transition-colors"
                         >
                           <div>
                             <span className="font-semibold text-foreground block">{w.full_name}</span>
-                            <span className="text-muted text-[11px]">{w.current_role} • Mat: {w.registration_number}</span>
+                            <span className="text-muted text-xs">{w.current_role} • Mat: <span className="font-mono tabular-nums">{w.registration_number}</span></span>
                           </div>
                           <span className="text-primary font-semibold">Selecionar →</span>
                         </div>
                       ))}
                     </div>
+                  </div>
+                )}
+                {selectedWorker && !orderSiteId && (
+                  <div role="alert" className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-300">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span>
+                      <strong>Colaborador sem obra definida.</strong> Escolha a obra no campo "Obra" do topo da tela ou aloque o colaborador numa obra no cadastro. Sem obra não há de onde dar baixa no estoque.
+                    </span>
                   </div>
                 )}
               </div>
@@ -1032,7 +1170,7 @@ export function AlmoxarifadoKds() {
                     >
                       <div className="min-w-0 pr-2">
                         <span className="font-semibold text-foreground block truncate">{epi.name}</span>
-                        <span className="text-muted text-[11px]">
+                        <span className="text-muted text-xs">
                           {epi.item_type === 'MATERIAL' ? 'Material de Construção' : `CA: ${epi.ca_number || 'S/N'}`} • Categoria: {epi.category}
                           {orderSiteId && <> • Saldo na obra: <strong className={(orderSiteStock[epi.id] ?? 0) > 0 ? 'text-emerald-400' : 'text-red-400'}>{orderSiteStock[epi.id] ?? 0}</strong></>}
                         </span>
@@ -1050,7 +1188,7 @@ export function AlmoxarifadoKds() {
                             return [...prev, { catalog: epi, quantity: 1, size: '' }];
                           });
                         }}
-                        className="px-2.5 py-1 rounded-lg bg-primary/10 hover:bg-primary-dark hover:text-white text-primary font-semibold border border-primary/20 transition-all text-xs shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-primary/10 disabled:hover:text-primary"
+                        className="min-h-12 px-4 py-1 rounded-xl bg-primary/10 hover:bg-primary-dark hover:text-white text-primary font-semibold border border-primary/20 transition-all text-xs shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-primary/10 disabled:hover:text-primary"
                       >
                         + Adicionar
                       </button>
@@ -1066,10 +1204,10 @@ export function AlmoxarifadoKds() {
                     Itens no Pedido ({selectedItems.length}):
                   </span>
                   {selectedItems.map((item, idx) => (
-                    <div key={idx} className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-surface border border-border text-xs">
-                      <div className="truncate flex-1">
+                    <div key={idx} className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-surface border border-border text-xs">
+                      <div className="truncate flex-1 min-w-[8rem]">
                         <span className="font-medium text-foreground">{item.catalog.name}</span>
-                        <span className="text-muted text-[11px] ml-1.5 font-mono">({item.catalog.unit || 'un'})</span>
+                        <span className="text-muted text-xs ml-1.5 font-mono tabular-nums">({item.catalog.unit || 'un'})</span>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <input aria-label="Especificação ou tamanho"
@@ -1085,20 +1223,24 @@ export function AlmoxarifadoKds() {
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
+                            aria-label="Diminuir quantidade"
                             onClick={() => {
                               setSelectedItems(prev => prev.map((p, i) => i === idx ? { ...p, quantity: Math.max(1, p.quantity - 1) } : p));
                             }}
-                            className="w-6 h-6 rounded bg-surface-hover text-muted hover:text-foreground flex items-center justify-center font-bold"
+                            className="w-12 h-12 rounded-xl bg-surface-hover text-muted hover:text-foreground flex items-center justify-center font-bold disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             -
                           </button>
-                          <span className="w-6 text-center font-mono font-bold text-foreground">{item.quantity}</span>
+                          <span className="w-6 text-center font-mono tabular-nums font-bold text-foreground">{item.quantity}</span>
                           <button
                             type="button"
+                            aria-label="Aumentar quantidade"
+                            disabled={item.quantity >= (orderSiteStock[item.catalog.id] ?? 0)}
+                            title={item.quantity >= (orderSiteStock[item.catalog.id] ?? 0) ? `Saldo na obra: ${orderSiteStock[item.catalog.id] ?? 0}` : undefined}
                             onClick={() => {
-                              setSelectedItems(prev => prev.map((p, i) => i === idx ? { ...p, quantity: p.quantity + 1 } : p));
+                              setSelectedItems(prev => prev.map((p, i) => i === idx ? { ...p, quantity: Math.min(p.quantity + 1, orderSiteStock[p.catalog.id] ?? 0) } : p));
                             }}
-                            className="w-6 h-6 rounded bg-surface-hover text-muted hover:text-foreground flex items-center justify-center font-bold"
+                            className="w-12 h-12 rounded-xl bg-surface-hover text-muted hover:text-foreground flex items-center justify-center font-bold disabled:opacity-40 disabled:cursor-not-allowed"
                           >
                             +
                           </button>
@@ -1106,7 +1248,7 @@ export function AlmoxarifadoKds() {
                         <button aria-label="Remover item"
                           type="button"
                           onClick={() => setSelectedItems(prev => prev.filter((_, i) => i !== idx))}
-                          className="text-muted hover:text-red-400 p-1"
+                          className="min-h-12 min-w-12 flex items-center justify-center rounded-xl text-muted hover:text-red-400 hover:bg-red-500/10 transition-colors"
                         >
                           <X className="w-4 h-4" />
                         </button>
@@ -1122,7 +1264,7 @@ export function AlmoxarifadoKds() {
               <button
                 type="button"
                 onClick={() => setIsNewOrderModalOpen(false)}
-                className="py-2.5 px-4 rounded-xl bg-surface-hover hover:bg-border text-foreground font-semibold text-sm transition-colors cursor-pointer border border-border"
+                className="min-h-12 py-2.5 px-4 rounded-xl bg-surface-hover hover:bg-border text-foreground font-semibold text-sm transition-colors cursor-pointer border border-border"
               >
                 Cancelar
               </button>
@@ -1130,7 +1272,7 @@ export function AlmoxarifadoKds() {
                 type="button"
                 disabled={creatingOrder || !selectedWorker || selectedItems.length === 0}
                 onClick={() => handleCreateQuickOrder(false)}
-                className="flex-1 py-2.5 rounded-xl bg-surface hover:bg-surface-hover text-foreground border border-border font-semibold text-sm transition-colors disabled:opacity-50 cursor-pointer"
+                className="min-h-12 flex-1 py-2.5 rounded-xl bg-surface hover:bg-surface-hover text-foreground border border-border font-semibold text-sm transition-colors disabled:opacity-50 cursor-pointer"
               >
                 Colocar na Fila (Separar)
               </button>
@@ -1138,12 +1280,12 @@ export function AlmoxarifadoKds() {
                 type="button"
                 disabled={creatingOrder || !selectedWorker || selectedItems.length === 0}
                 onClick={() => handleCreateQuickOrder(true)}
-                className="flex-1 py-2.5 rounded-xl bg-primary-dark hover:bg-primary-darker text-white font-bold text-sm shadow-md shadow-primary/20 transition-all disabled:opacity-50 cursor-pointer"
+                className="min-h-12 flex-1 py-2.5 rounded-xl bg-primary-dark hover:bg-primary-darker text-white font-bold text-sm shadow-md shadow-primary/20 transition-all disabled:opacity-50 cursor-pointer"
               >
                 Entregar Agora →
               </button>
             </div>
-          </div>
+          </motion.div>
         </Modal>
       )}
 
@@ -1161,11 +1303,11 @@ export function AlmoxarifadoKds() {
 
       {/* ================= MODAL: PREVIEW DE ASSINATURA ================= */}
       {previewSignatureUrl && (
-        <Modal onClose={() => setPreviewSignatureUrl(null)} className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
+        <Modal onClose={() => setPreviewSignatureUrl(null)} className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
           <div className="bg-surface border border-border rounded-2xl w-full max-w-md p-6 shadow-2xl relative text-center text-foreground">
             <button aria-label="Fechar"
               onClick={() => setPreviewSignatureUrl(null)}
-              className="absolute top-4 right-4 text-muted hover:text-foreground p-1.5 rounded-xl bg-surface-hover transition-colors"
+              className="absolute top-2 right-2 min-h-12 min-w-12 flex items-center justify-center text-muted hover:text-foreground rounded-xl bg-surface-hover transition-colors disabled:opacity-50"
             >
               <X className="w-5 h-5" />
             </button>
@@ -1177,7 +1319,7 @@ export function AlmoxarifadoKds() {
             <div>
               <button
                 onClick={() => setPreviewSignatureUrl(null)}
-                className="px-6 py-2 rounded-xl bg-surface-hover hover:bg-border text-foreground font-semibold text-sm transition-colors border border-border cursor-pointer"
+                className="min-h-12 px-6 py-2 rounded-xl bg-surface-hover hover:bg-border text-foreground font-semibold text-sm transition-colors border border-border cursor-pointer"
               >
                 Fechar
               </button>
@@ -1204,6 +1346,29 @@ export function AlmoxarifadoKds() {
           }}
         />
       )}
+    </div>
+  );
+}
+
+// Sem nenhuma resposta válida do banco: avisa que não carregou, sem zeros nem "fila livre".
+function QueueLoadError({ what, onRetry }: { what: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className="h-full flex flex-col items-center justify-center text-center p-8">
+      <div className="w-14 h-14 rounded-2xl bg-red-500/10 flex items-center justify-center mb-3 border border-red-500/30">
+        <WifiOff className="w-7 h-7 text-red-400" aria-hidden="true" />
+      </div>
+      <h3 className="text-base font-semibold text-red-400">Não foi possível carregar {what}</h3>
+      <p className="text-xs text-muted mt-1 max-w-xs">
+        Pode haver colaborador esperando no balcão. Confira a internet e tente de novo.
+      </p>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="mt-4 min-h-12 flex items-center gap-2 px-4 rounded-xl border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 text-red-300 font-semibold text-sm transition-colors cursor-pointer"
+      >
+        <RefreshCw className="w-4 h-4" aria-hidden="true" />
+        Tentar novamente
+      </button>
     </div>
   );
 }
@@ -1237,7 +1402,7 @@ const KdsPreparingCard = React.memo(function KdsPreparingCard({
   return (
     <div
       className={cn(
-        "rounded-xl border p-4 bg-surface transition-all duration-200 relative shadow-sm",
+        "rounded-xl border p-4 bg-surface transition-all duration-150 relative shadow-sm",
         isCalling
           ? "border-primary bg-primary/10 ring-4 ring-primary/40 scale-[1.01]"
           : isUrgent
@@ -1249,17 +1414,17 @@ const KdsPreparingCard = React.memo(function KdsPreparingCard({
     >
       <div className="flex items-center justify-between gap-2 border-b border-border/80 pb-2 mb-2.5">
         <div className="flex items-center gap-2">
-          <span className="text-lg font-bold font-mono text-foreground tracking-tight">
+          <span className="text-lg font-bold font-mono tabular-nums text-foreground tracking-tight">
             #{order.order_number}
           </span>
-          <span className="text-xs text-muted flex items-center gap-1 font-mono">
+          <span className="text-xs text-muted flex items-center gap-1 font-mono tabular-nums">
             <Clock className="w-3.5 h-3.5" />
             {formatTime(order.requested_at)}
           </span>
         </div>
 
         <div className={cn(
-          "px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold border flex items-center gap-1.5",
+          "px-2.5 py-0.5 rounded-full text-xs font-mono tabular-nums font-semibold border flex items-center gap-1.5",
           isUrgent
             ? "bg-red-500/15 text-red-400 border-red-500/30 animate-pulse"
             : isModerate
@@ -1289,32 +1454,32 @@ const KdsPreparingCard = React.memo(function KdsPreparingCard({
             {order.worker?.full_name || 'Colaborador não identificado'}
           </h4>
           <p className="text-xs text-muted truncate">
-            {order.worker?.current_role || 'Função não informada'} • Matrícula: <strong className="text-foreground font-mono">{order.worker?.registration_number || 'S/N'}</strong>
+            {order.worker?.current_role || 'Função não informada'} • Matrícula: <strong className="text-foreground font-mono tabular-nums">{order.worker?.registration_number || 'S/N'}</strong>
           </p>
         </div>
       </div>
 
       <div className="bg-background/80 rounded-xl p-2.5 border border-border/80 mb-3 space-y-1.5">
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-muted block">
+        <span className="text-xs font-semibold uppercase tracking-wider text-muted block">
           Itens Solicitados ({orderItems.length}):
         </span>
         {orderItems.map((item, idx) => (
           <div key={idx} className="flex items-center justify-between text-xs">
             <div className="flex items-center gap-2 truncate pr-2">
-              <span className="px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 font-mono font-bold text-[11px] shrink-0">
+              <span className="px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 font-mono tabular-nums font-bold text-xs shrink-0">
                 {item.quantity}x
               </span>
               <span className="text-foreground font-medium truncate">
                 {item.name}
               </span>
               {item.size && (
-                <span className="text-[11px] text-muted font-mono">
+                <span className="text-xs text-muted font-mono tabular-nums">
                   ({item.size})
                 </span>
               )}
             </div>
             {item.ca_number && (
-              <span className="text-[11px] text-muted font-mono shrink-0">
+              <span className="text-xs text-muted font-mono tabular-nums shrink-0">
                 CA: {item.ca_number}
               </span>
             )}
@@ -1327,7 +1492,7 @@ const KdsPreparingCard = React.memo(function KdsPreparingCard({
       <div className="flex items-center gap-2 pt-1">
         <button
           onClick={() => onCallOrder(order)}
-          className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-surface hover:bg-surface-hover text-foreground font-semibold text-xs border border-border transition-all active:scale-98 cursor-pointer shadow-2xs"
+          className="min-h-12 flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-surface hover:bg-surface-hover text-foreground font-semibold text-xs border border-border transition-all active:scale-98 cursor-pointer shadow-2xs"
           title="Chamar no telão com alerta sonoro"
         >
           <Bell className="w-3.5 h-3.5 text-primary" />
@@ -1338,7 +1503,7 @@ const KdsPreparingCard = React.memo(function KdsPreparingCard({
           onClick={() => onDeliverOrder(order)}
           disabled={Boolean(blockReason)}
           title={blockReason ?? undefined}
-          className="flex-2 flex items-center justify-center gap-2 py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-600/20 transition-all active:scale-98 cursor-pointer disabled:bg-zinc-700 disabled:text-zinc-400 disabled:shadow-none disabled:cursor-not-allowed"
+          className="min-h-12 flex-2 flex items-center justify-center gap-2 py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-600/20 transition-all active:scale-98 cursor-pointer disabled:bg-zinc-700 disabled:text-zinc-400 disabled:shadow-none disabled:cursor-not-allowed"
         >
           <Check className="w-4 h-4 stroke-[2.5]" />
           <span>{blockReason ? 'BLOQUEADO' : 'ENTREGAR AGORA'}</span>
@@ -1347,7 +1512,7 @@ const KdsPreparingCard = React.memo(function KdsPreparingCard({
         <button
           aria-label="Cancelar solicitação"
           onClick={() => onCancelOrder(order)}
-          className="p-2 rounded-xl bg-surface hover:bg-red-500/15 hover:text-red-400 text-muted border border-border transition-colors cursor-pointer"
+          className="min-h-12 min-w-12 flex items-center justify-center p-2 rounded-xl bg-surface hover:bg-red-500/15 hover:text-red-400 text-muted border border-border transition-colors cursor-pointer"
           title="Cancelar Solicitação"
         >
           <X className="w-4 h-4" />
