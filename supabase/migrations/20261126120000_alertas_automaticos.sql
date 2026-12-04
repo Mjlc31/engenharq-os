@@ -31,8 +31,11 @@ CREATE POLICY "Governança lê envios de alertas" ON public.alert_deliveries
   FOR SELECT TO authenticated
   USING ((SELECT public.current_user_role()) IN ('ADMIN', 'SAFETY_ENGINEER'));
 
-REVOKE INSERT, UPDATE, DELETE ON public.alert_deliveries FROM anon, authenticated;
+-- Ninguém além do service_role escreve (inclui TRUNCATE); governança só lê, filtrada pela policy.
+REVOKE ALL ON public.alert_deliveries FROM anon, authenticated;
+GRANT SELECT ON public.alert_deliveries TO authenticated;
 
+DROP TRIGGER IF EXISTS set_alert_deliveries_updated_at ON public.alert_deliveries;
 CREATE TRIGGER set_alert_deliveries_updated_at
   BEFORE UPDATE ON public.alert_deliveries
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
@@ -191,3 +194,12 @@ $function$;
 
 REVOKE ALL ON FUNCTION public.finish_alert_delivery(uuid, text, jsonb, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.finish_alert_delivery(uuid, text, jsonb, text) TO service_role;
+
+-- =====================================================================================
+-- ROLLBACK (rodar manualmente, só se precisar desfazer):
+-- SELECT cron.unschedule('engq-send-alerts-daily') WHERE EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'engq-send-alerts-daily');
+-- DROP FUNCTION IF EXISTS public.finish_alert_delivery(uuid, text, jsonb, text);
+-- DROP FUNCTION IF EXISTS public.claim_alert_delivery(text, date, integer);
+-- DROP FUNCTION IF EXISTS public.collect_pending_alerts(integer);
+-- ALTER TABLE public.alert_deliveries RENAME TO alert_deliveries_rollback;  -- guarda o histórico de envios
+-- =====================================================================================
