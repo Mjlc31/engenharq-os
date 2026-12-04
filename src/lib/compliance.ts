@@ -125,3 +125,19 @@ export function siteStockMap(
   }
   return map;
 }
+
+// ---------------------------------------------------------------------------
+// Bloqueio de entrega por ASO/NR (#23). A regra fica só no banco (private.assert_worker_compliance, #3);
+// a tela pergunta o motivo via public.delivery_block_reasons (useDeliveryCompliance).
+// ---------------------------------------------------------------------------
+
+// Só MATERIAL sai sem conferir ASO/NR. EPI e FERRAMENTA bloqueiam (item_type <> 'MATERIAL' no banco).
+export function requiresWorkerCompliance(itemType?: string | null): boolean {
+  return (itemType ?? 'EPI') !== 'MATERIAL';
+}
+
+// Erro de bloqueio vindo do banco (RPC ou trigger): mostra a frase como veio.
+export function complianceErrorMessage(err: unknown): string | null {
+  const msg = (err as { message?: string } | null)?.message ?? '';
+  return msg.includes('Entrega bloqueada') ? msg : null;
+}

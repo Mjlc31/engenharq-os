@@ -36,7 +36,9 @@ const MODAL_MOTION = {
   transition: { duration: 0.15, ease: 'easeOut' as const },
 };
 import { transfersService } from '../services/transfersService';
-import { siteStockMap } from '../lib/compliance';
+import { siteStockMap, requiresWorkerCompliance, complianceErrorMessage } from '../lib/compliance';
+import { useDeliveryCompliance, recheckDeliveryBlock } from '../hooks/useDeliveryCompliance';
+import { DeliveryBlockAlert } from '../components/ui/DeliveryBlockAlert';
 import { usePermission } from '../hooks/usePermission';
 import { SignedImage } from '../components/ui/SignedMedia';
 import { LiveClock, useSecondsTick } from '../components/features/almoxarifado/LiveClock';
@@ -236,6 +238,11 @@ export function AlmoxarifadoKds() {
   // Confirmar Entrega (com Stored Procedure ACID completa)
   const handleConfirmDelivery = async () => {
     if (!deliveryModalOrder) return;
+    const blocked = orderBlockReason(deliveryModalOrder);
+    if (blocked) {
+      toast({ type: 'error', title: 'Entrega bloqueada', message: blocked });
+      return;
+    }
     // NR-6: sem assinatura do recebedor não há prova de entrega
     if (!signatureRef.current || signatureRef.current.isEmpty()) {
       toast({ type: 'error', title: 'Assinatura obrigatória', message: 'O colaborador precisa assinar antes de confirmar a entrega.' });
@@ -244,6 +251,15 @@ export function AlmoxarifadoKds() {
     const signatureDataUrl = signatureRef.current.toDataURL('image/png');
     setDelivering(true);
     try {
+      // Reconfere ASO/NR antes de subir a assinatura: sem arquivo solto se a entrega vai ser recusada
+      if (deliveryModalOrder.worker_id && orderNeedsCompliance(deliveryModalOrder)) {
+        const fresh = await recheckDeliveryBlock(deliveryModalOrder.worker_id);
+        if (fresh) {
+          compliance.refetch();
+          toast({ type: 'error', title: 'Entrega bloqueada', message: fresh });
+          return;
+        }
+      }
       const signatureUrl = await uploadSignature(signatureDataUrl);
       const deliveredBy = user?.email || 'Almoxarife';
 
@@ -277,10 +293,13 @@ export function AlmoxarifadoKds() {
       await loadOrders();
     } catch (err: any) {
       console.error('Erro ao finalizar entrega:', err);
+      // Bloqueio de ASO/NR vindo do banco (#23): a comanda e a assinatura continuam na tela
+      const blockedByDb = complianceErrorMessage(err);
+      if (blockedByDb) compliance.refetch();
       toast({
         type: 'error',
-        title: 'Erro na Entrega',
-        message: err.message || 'Falha ao confirmar entrega.'
+        title: blockedByDb ? 'Entrega bloqueada' : 'Erro na Entrega',
+        message: blockedByDb ?? (err.message || 'Falha ao confirmar entrega.')
       });
     } finally {
       setDelivering(false);
@@ -372,6 +391,18 @@ export function AlmoxarifadoKds() {
     .filter(o => o.status === 'PREPARING' || o.status === 'READY')
     .sort((a, b) => new Date(a.requested_at).getTime() - new Date(b.requested_at).getTime());
 
+  // ASO/NR de quem está na fila (#23). Comanda só de MATERIAL não bloqueia; item fora do catálogo ativo conta como EPI.
+  const compliance = useDeliveryCompliance([...preparingOrders.map(o => o.worker_id), deliveryModalOrder?.worker_id]);
+  const orderNeedsCompliance = (order: AlmoxarifadoOrder) => {
+    const items = Array.isArray(order.items) ? order.items : [];
+    return items.some(it => requiresWorkerCompliance(catalogList.find(c => c.id === it.catalog_id)?.item_type ?? 'EPI'));
+  };
+  function orderBlockReason(order: AlmoxarifadoOrder): string | null {
+    if (!order.worker_id || !orderNeedsCompliance(order)) return null;
+    return compliance.blocks[order.worker_id] ?? null;
+  }
+  const modalBlockReason = deliveryModalOrder ? orderBlockReason(deliveryModalOrder) : null;
+  const modalComplianceChecking = Boolean(deliveryModalOrder?.worker_id) && compliance.isLoading;
   const isUrgent = (o: AlmoxarifadoOrder) => slaLevel((urgentNowMs - new Date(o.requested_at).getTime()) / 1000) === 'late';
   const urgentCount = preparingOrders.filter(isUrgent).length;
   const separatingCount = preparingOrders.filter(o => o.status === 'PREPARING').length;
@@ -750,6 +781,7 @@ export function AlmoxarifadoKds() {
                       order={order}
                       isCalling={callingOrderId === order.id}
                       formatTime={formatTime}
+                      blockReason={orderBlockReason(order)}
                       onCallOrder={handleCallOrder}
                       onDeliverOrder={setDeliveryModalOrder}
                       onCancelOrder={setOrderToDelete}
@@ -953,6 +985,13 @@ export function AlmoxarifadoKds() {
               </div>
             </div>
 
+            <DeliveryBlockAlert
+              reason={modalBlockReason}
+              checkFailed={compliance.isError}
+              onRetry={compliance.refetch}
+              className="mb-4"
+            />
+
             {/* Canvas de Assinatura */}
             <div className="space-y-1.5 mb-5">
               <div className="flex items-center justify-between">
@@ -993,7 +1032,7 @@ export function AlmoxarifadoKds() {
               </button>
               <button
                 type="button"
-                disabled={delivering}
+                disabled={delivering || Boolean(modalBlockReason) || modalComplianceChecking}
                 onClick={handleConfirmDelivery}
                 className="min-h-12 flex-2 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
               >
@@ -1337,6 +1376,7 @@ function QueueLoadError({ what, onRetry }: { what: string; onRetry: () => void }
 const KdsPreparingCard = React.memo(function KdsPreparingCard({
   order,
   isCalling,
+  blockReason,
   formatTime,
   onCallOrder,
   onDeliverOrder,
@@ -1344,6 +1384,7 @@ const KdsPreparingCard = React.memo(function KdsPreparingCard({
 }: {
   order: AlmoxarifadoOrder;
   isCalling: boolean;
+  blockReason: string | null;
   formatTime: (iso?: string | null) => string;
   onCallOrder: (order: AlmoxarifadoOrder) => void;
   onDeliverOrder: (order: AlmoxarifadoOrder) => void;
@@ -1446,6 +1487,8 @@ const KdsPreparingCard = React.memo(function KdsPreparingCard({
         ))}
       </div>
 
+      {blockReason && <DeliveryBlockAlert reason={blockReason} compact className="mb-3" />}
+
       <div className="flex items-center gap-2 pt-1">
         <button
           onClick={() => onCallOrder(order)}
@@ -1458,10 +1501,12 @@ const KdsPreparingCard = React.memo(function KdsPreparingCard({
 
         <button
           onClick={() => onDeliverOrder(order)}
-          className="min-h-12 flex-2 flex items-center justify-center gap-2 py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-600/20 transition-all active:scale-98 cursor-pointer"
+          disabled={Boolean(blockReason)}
+          title={blockReason ?? undefined}
+          className="min-h-12 flex-2 flex items-center justify-center gap-2 py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-600/20 transition-all active:scale-98 cursor-pointer disabled:bg-zinc-700 disabled:text-zinc-400 disabled:shadow-none disabled:cursor-not-allowed"
         >
           <Check className="w-4 h-4 stroke-[2.5]" />
-          <span>ENTREGAR AGORA</span>
+          <span>{blockReason ? 'BLOQUEADO' : 'ENTREGAR AGORA'}</span>
         </button>
 
         <button

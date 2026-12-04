@@ -5,7 +5,9 @@ import { Package, Users, FileText, CheckCircle, ArrowRightLeft, AlertTriangle } 
 import { supabase } from '../lib/supabase';
 import { uploadSignature, uploadImage } from '../lib/storage';
 import { ymdToLocalNoonIso } from '../lib/dateUtils';
-import { siteStockMap } from '../lib/compliance';
+import { siteStockMap, requiresWorkerCompliance, complianceErrorMessage } from '../lib/compliance';
+import { useDeliveryCompliance, recheckDeliveryBlock } from '../hooks/useDeliveryCompliance';
+import { DeliveryBlockAlert } from '../components/ui/DeliveryBlockAlert';
 import { SignaturePadModal } from '../components/ui/SignaturePadModal';
 import { ReturnForm } from '../components/features/operations/ReturnForm';
 import { ReplacementForm } from '../components/features/operations/ReplacementForm';
@@ -69,12 +71,24 @@ export function Operations() {
   const selectedCatalog = catalogs.find(c => c.id === selectedCatalogId);
   const availableStock = selectedCatalogId && workerSiteId ? (workerSiteStock[selectedCatalogId] ?? 0) : 0;
 
+  // ASO/NR (#23): só bloqueia EPI e ferramenta; MATERIAL sai mesmo com ASO/NR vencido.
+  const compliance = useDeliveryCompliance([selectedWorkerId]);
+  const workerBlockReason = selectedWorkerId ? compliance.blocks[selectedWorkerId] ?? null : null;
+  const itemNeedsCompliance = !selectedCatalog || requiresWorkerCompliance(selectedCatalog.item_type);
+  const deliveryBlockReason = itemNeedsCompliance ? workerBlockReason : null;
+  const complianceChecking = Boolean(selectedWorkerId) && itemNeedsCompliance && compliance.isLoading;
+
   const handleEntrega = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedWorkerId || !selectedCatalogId || quantity < 1) return;
 
     if (!workerSiteId) {
       toast({ type: 'error', title: 'Obra não vinculada', message: 'Este colaborador não possui obra vinculada para baixa de estoque.' });
+      return;
+    }
+
+    if (deliveryBlockReason) {
+      toast({ type: 'error', title: 'Entrega bloqueada', message: deliveryBlockReason });
       return;
     }
 
@@ -89,7 +103,17 @@ export function Operations() {
 
   const processEntrega = async (signatureDataUrl: string, photoFile?: File) => {
     setSubmitting(true);
+    let delivered = false;
     try {
+      // Reconfere ASO/NR antes de subir assinatura/foto: sem arquivo solto se a entrega vai ser recusada
+      if (selectedWorkerId && itemNeedsCompliance) {
+        const fresh = await recheckDeliveryBlock(selectedWorkerId);
+        if (fresh) {
+          compliance.refetch();
+          toast({ type: 'error', title: 'Entrega bloqueada', message: fresh });
+          return;
+        }
+      }
       const photoUrl = await uploadPhoto(photoFile);
       const signatureUrl = await uploadSignature(signatureDataUrl);
       
@@ -111,6 +135,7 @@ export function Operations() {
       // O banco debita a obra do colaborador e grava o Kardex (trigger trg_epi_assignment_stock)
       const { error: insertError } = await supabase.from('epi_assignments').insert(assignmentsToInsert);
       if (insertError) throw insertError;
+      delivered = true;
 
       toast({ type: 'success', title: 'Sucesso', message: `${quantity} item(ns) entregues, assinados e registrados na ficha.` });
       setSelectedWorkerId('');
@@ -119,10 +144,14 @@ export function Operations() {
       setObservations('');
       invalidateAllRelatedQueries();
     } catch (err: any) {
-      toast({ type: 'error', title: 'Erro na Operação', message: err.message });
+      // Bloqueio de ASO/NR vindo do banco (#23): o formulário continua preenchido
+      const blocked = complianceErrorMessage(err);
+      if (blocked) compliance.refetch();
+      toast({ type: 'error', title: blocked ? 'Entrega bloqueada' : 'Erro na Operação', message: blocked ?? err.message });
     } finally {
       setSubmitting(false);
-      setIsSignatureModalOpen(false);
+      // Na recusa a janela fica aberta e a assinatura não precisa ser refeita
+      if (delivered) setIsSignatureModalOpen(false);
     }
   };
 
@@ -297,8 +326,12 @@ export function Operations() {
                 <textarea aria-label="Observações" value={observations} onChange={e => setObservations(e.target.value)} rows={3} className="w-full px-4 py-2 bg-background border border-border rounded-md" placeholder="Detalhes adicionais..." />
               </div>
 
+              {itemNeedsCompliance && (
+                <DeliveryBlockAlert reason={workerBlockReason} checkFailed={compliance.isError} onRetry={compliance.refetch} />
+              )}
+
               <div className="flex justify-end pt-4">
-                <button type="submit" disabled={submitting || !selectedWorkerId || !workerSiteId || !selectedCatalogId || availableStock < quantity} className="px-6 py-2 bg-primary-dark text-background font-medium rounded-md hover:bg-primary-darker disabled:opacity-50">
+                <button type="submit" disabled={submitting || Boolean(deliveryBlockReason) || complianceChecking || !selectedWorkerId || !workerSiteId || !selectedCatalogId || availableStock < quantity} className="px-6 py-2 bg-primary-dark text-background font-medium rounded-md hover:bg-primary-darker disabled:opacity-50">
                   {submitting ? 'Registrando...' : 'Confirmar Entrega'}
                 </button>
               </div>
