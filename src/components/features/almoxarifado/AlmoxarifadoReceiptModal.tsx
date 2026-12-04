@@ -41,7 +41,7 @@ export function AlmoxarifadoReceiptModal({ order, onClose }: AlmoxarifadoReceipt
   const totalQuantity = orderItems.reduce((acc, it) => acc + (it.quantity || 1), 0);
 
   return (
-    <Modal onClose={onClose} className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 print:p-0 print:bg-white print:fixed print:inset-0">
+    <Modal onClose={onClose} className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 print:p-0 print:bg-white print:fixed print:inset-0">
       <div className="bg-surface border border-border rounded-2xl w-full max-w-lg p-6 shadow-2xl relative text-foreground flex flex-col max-h-[92vh] print:border-none print:shadow-none print:max-w-none print:p-2 print:bg-white print:text-black">
         
         {/* Header - No print */}
@@ -57,7 +57,7 @@ export function AlmoxarifadoReceiptModal({ order, onClose }: AlmoxarifadoReceipt
           </div>
           <button aria-label="Fechar"
             onClick={onClose}
-            className="text-muted hover:text-foreground p-1 rounded-lg bg-surface-hover transition-colors"
+            className="min-h-12 min-w-12 flex items-center justify-center text-muted hover:text-foreground rounded-lg bg-surface-hover transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
@@ -192,13 +192,13 @@ export function AlmoxarifadoReceiptModal({ order, onClose }: AlmoxarifadoReceipt
         <div className="flex items-center gap-3 pt-4 border-t border-border mt-3 shrink-0 print:hidden">
           <button
             onClick={onClose}
-            className="flex-1 py-2.5 rounded-xl bg-surface-hover hover:bg-border text-foreground font-semibold text-sm transition-colors border border-border cursor-pointer"
+            className="flex-1 min-h-12 py-2.5 rounded-xl bg-surface-hover hover:bg-border text-foreground font-semibold text-sm transition-colors border border-border cursor-pointer"
           >
             Fechar
           </button>
           <button
             onClick={handlePrint}
-            className="flex-1 py-2.5 rounded-xl bg-primary-dark hover:bg-primary-darker text-white font-bold text-sm shadow-md shadow-primary/20 transition-all flex items-center justify-center gap-2 cursor-pointer"
+            className="flex-1 min-h-12 py-2.5 rounded-xl bg-primary-dark hover:bg-primary-darker text-white font-bold text-sm shadow-md shadow-primary/20 transition-all flex items-center justify-center gap-2 cursor-pointer"
           >
             <Printer className="w-4 h-4" />
             <span>Imprimir Cupom / Termo</span>

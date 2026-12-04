@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { motion } from 'motion/react';
 import { Modal } from '../../ui/Modal';
 import { ConstructionSite, EpiCatalog } from '../../../types';
 import { X, PackagePlus, Search, Building2, FileText, Check, RefreshCw } from 'lucide-react';
@@ -93,8 +94,8 @@ export function AlmoxarifadoStockEntryModal({
   const calculatedTotal = (Number(quantity) || 0) * (Number(unitPrice) || Number(selectedCatalog?.unit_price) || 0);
 
   return (
-    <Modal onClose={onClose} className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-surface border border-border rounded-2xl w-full max-w-lg p-6 shadow-2xl relative text-foreground flex flex-col max-h-[92vh] animate-in fade-in zoom-in-95 duration-150">
+    <Modal onClose={onClose} className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
+      <motion.div initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.15, ease: "easeOut" }} className="bg-surface border border-border rounded-2xl w-full max-w-lg p-6 shadow-2xl relative text-foreground flex flex-col max-h-[92vh]">
         
         {/* Header */}
         <div className="flex items-center justify-between border-b border-border pb-3 mb-4 shrink-0">
@@ -109,7 +110,7 @@ export function AlmoxarifadoStockEntryModal({
           </div>
           <button aria-label="Fechar"
             onClick={onClose}
-            className="text-muted hover:text-foreground p-1 rounded-lg bg-surface-hover transition-colors"
+            className="min-h-12 min-w-12 flex items-center justify-center text-muted hover:text-foreground rounded-lg bg-surface-hover transition-colors"
           >
             <X className="w-5 h-5" />
           </button>
@@ -273,14 +274,14 @@ export function AlmoxarifadoStockEntryModal({
             <button
               type="button"
               onClick={onClose}
-              className="flex-1 py-2.5 rounded-xl bg-surface-hover hover:bg-border text-foreground font-semibold text-xs transition-colors border border-border cursor-pointer"
+              className="flex-1 min-h-12 py-2.5 rounded-xl bg-surface-hover hover:bg-border text-foreground font-semibold text-xs transition-colors border border-border cursor-pointer"
             >
               Cancelar
             </button>
             <button
               type="submit"
               disabled={submitting || !selectedCatalogId || !quantity}
-              className="flex-2 py-2.5 rounded-xl bg-primary-dark hover:bg-primary-darker text-white font-bold text-xs shadow-md shadow-primary/20 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+              className="flex-2 min-h-12 py-2.5 rounded-xl bg-primary-dark hover:bg-primary-darker text-white font-bold text-xs shadow-md shadow-primary/20 transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
             >
               {submitting ? (
                 <>
@@ -297,7 +298,7 @@ export function AlmoxarifadoStockEntryModal({
           </div>
         </form>
 
-      </div>
+      </motion.div>
     </Modal>
   );
 }

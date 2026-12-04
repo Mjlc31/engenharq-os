@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { motion } from 'motion/react';
 import { Modal } from '../../ui/Modal';
 import { AlmoxarifadoOrder } from '../../../types';
 import { supabase } from '../../../lib/supabase';
@@ -72,9 +73,9 @@ export function AlmoxarifadoCancelOrderModal({
   };
 
   return (
-    <Modal onClose={onClose} closeDisabled={submitting} className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-      <div 
-        className="bg-surface border border-border rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl relative my-8 animate-in fade-in zoom-in-95 duration-200"
+    <Modal onClose={onClose} closeDisabled={submitting} className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4 overflow-y-auto">
+      <motion.div initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.15, ease: "easeOut" }} 
+        className="bg-surface border border-border rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl relative my-8"
         role="dialog"
         aria-modal="true"
       >
@@ -97,7 +98,7 @@ export function AlmoxarifadoCancelOrderModal({
           <button aria-label="Fechar"
             onClick={onClose}
             disabled={submitting}
-            className="p-1.5 rounded-lg text-muted hover:text-foreground hover:bg-surface-hover transition-colors cursor-pointer"
+            className="min-h-12 min-w-12 flex items-center justify-center rounded-lg text-muted hover:text-foreground hover:bg-surface-hover transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -203,7 +204,7 @@ export function AlmoxarifadoCancelOrderModal({
                   key={i}
                   type="button"
                   onClick={() => setReason(qr)}
-                  className="text-[11px] px-2 py-1 rounded-md bg-surface-hover hover:bg-border border border-border text-muted hover:text-foreground transition-colors cursor-pointer"
+                  className="min-h-12 text-[11px] px-3 py-1 rounded-md bg-surface-hover hover:bg-border border border-border text-muted hover:text-foreground transition-colors cursor-pointer"
                 >
                   {qr}
                 </button>
@@ -218,7 +219,7 @@ export function AlmoxarifadoCancelOrderModal({
             type="button"
             onClick={onClose}
             disabled={submitting}
-            className="px-4 py-2 rounded-xl text-xs font-semibold text-muted hover:text-foreground hover:bg-surface-hover transition-colors cursor-pointer"
+            className="min-h-12 px-4 py-2 rounded-xl text-xs font-semibold text-muted hover:text-foreground hover:bg-surface-hover transition-colors cursor-pointer"
           >
             Voltar
           </button>
@@ -226,7 +227,7 @@ export function AlmoxarifadoCancelOrderModal({
             type="button"
             onClick={handleConfirmCancellation}
             disabled={submitting || !reason.trim()}
-            className="px-4 py-2 rounded-xl text-xs font-bold bg-red-600 hover:bg-red-500 text-white transition-all shadow-md shadow-red-900/20 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer flex items-center gap-2"
+            className="min-h-12 px-4 py-2 rounded-xl text-xs font-bold bg-red-600 hover:bg-red-500 text-white transition-all shadow-md shadow-red-900/20 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer flex items-center gap-2"
           >
             {submitting ? (
               <>
@@ -241,7 +242,7 @@ export function AlmoxarifadoCancelOrderModal({
             )}
           </button>
         </div>
-      </div>
+      </motion.div>
     </Modal>
   );
 }
