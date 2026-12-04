@@ -368,6 +368,7 @@ export type Database = {
           quantity: number
           return_notes: string | null
           return_signature_url: string | null
+          return_selfie_url: string | null
           returned_at: string | null
           returned_by: string | null
           site_id: string | null
@@ -400,6 +401,7 @@ export type Database = {
           quantity?: number
           return_notes?: string | null
           return_signature_url?: string | null
+          return_selfie_url?: string | null
           returned_at?: string | null
           returned_by?: string | null
           site_id?: string | null
@@ -431,6 +433,7 @@ export type Database = {
           quantity?: number
           return_notes?: string | null
           return_signature_url?: string | null
+          return_selfie_url?: string | null
           returned_at?: string | null
           returned_by?: string | null
           site_id?: string | null
